@@ -230,6 +230,13 @@ def immutable(artifact):
     return bool(re.fullmatch(r"(?:[^\s]+@)?sha256:[0-9a-f]{64}", artifact or ""))
 
 
+def accepted_identity(artifact, sha, git):
+    """A sha256 artifact, or for a declared git-built release the full commit itself."""
+    if git:
+        return isinstance(artifact, str) and artifact == sha and bool(re.fullmatch(r"[0-9a-f]{40}", sha or ""))
+    return immutable(artifact)
+
+
 def retained_config(policy, sha, artifact):
     """Select only an explicit reviewed pre-adoption validation mapping.
 
@@ -295,11 +302,15 @@ def verify(root, repo, phase, output, artifact=None, artifact_file=None, candida
         if artifact and artifact != actual:
             raise Failure("Artifact bytes differ from requested identity")
         artifact = actual
-    if phase == "acceptance" and not immutable(artifact):
-        raise Failure("Acceptance requires an immutable artifact digest")
-    if artifact and not immutable(artifact):
-        raise Failure("Mutable artifact identity refused")
     candidate = json.loads(candidate_file.read_text()) if candidate_file else None
+    # Offline, a git-built acceptance trusts the nomination naming the commit; the gate reads the
+    # default branch's declaration and refuses the receipt where none is declared.
+    git = (phase == "acceptance" and isinstance(candidate, dict)
+           and candidate.get("artifact") == artifact and accepted_identity(artifact, head, True))
+    if phase == "acceptance" and not (immutable(artifact) or git):
+        raise Failure("Acceptance requires an immutable artifact digest")
+    if artifact and not (immutable(artifact) or git):
+        raise Failure("Mutable artifact identity refused")
     if candidate and (candidate.get("repo") != repo or candidate.get("sha") != head or candidate.get("artifact") != artifact):
         raise Failure("Nomination differs from checkout or artifact")
     policy_head = None
@@ -389,12 +400,12 @@ def parse_comment(comment):
         return None
 
 
-def validate_receipt(receipt, repo, sha, config, phase, artifact=None):
+def validate_receipt(receipt, repo, sha, config, phase, artifact=None, git=False):
     if receipt.get("schema") != 1 or receipt.get("repo") != repo or receipt.get("sha") != sha or receipt.get("phase") != phase:
         raise Failure("Receipt is for another repository, revision or phase")
     if receipt.get("config_sha256") != sha256(encoded(config)):
         raise Failure("Receipt uses different verification configuration")
-    if phase == "acceptance" and (not immutable(artifact) or receipt.get("artifact") != artifact):
+    if phase == "acceptance" and (not accepted_identity(artifact, sha, git) or receipt.get("artifact") != artifact):
         raise Failure("Acceptance is for a different artifact")
     if phase == "acceptance" and config.get("acceptance_criteria"):
         if not report_passes(receipt.get("acceptance_report"), config["acceptance_criteria"], repo, sha, artifact):
@@ -437,7 +448,8 @@ def publish(receipt_path, number, expected_actor, logs_reviewed, summary):
     return result
 
 
-def trusted_receipt(repo, number, sha, config, phase, excluded, artifact=None, eligible=None, candidate_sha256=None):
+def trusted_receipt(repo, number, sha, config, phase, excluded, artifact=None, eligible=None, candidate_sha256=None,
+                    git=False):
     candidates = []
     for comment in pages(f"repos/{repo}/issues/{number}/comments"):
         receipt = parse_comment(comment)
@@ -456,7 +468,7 @@ def trusted_receipt(repo, number, sha, config, phase, excluded, artifact=None, e
     # A later failed run revokes an earlier success, including another artifact's
     # acceptance at the same SHA. Changed code always needs a fresh receipt.
     comment, receipt = max(candidates, key=lambda pair: pair[0]["id"])
-    validate_receipt(receipt, repo, sha, config, phase, artifact)
+    validate_receipt(receipt, repo, sha, config, phase, artifact, git)
     if candidate_sha256 and receipt.get("candidate_sha256") != candidate_sha256:
         raise Failure("Acceptance is for a different nomination or implementation set")
     logs = receipt.get("logs", [])

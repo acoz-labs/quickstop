@@ -165,6 +165,74 @@ class ExecutionTests(unittest.TestCase):
                      candidate, report, self.root)
 
 
+class GitAcceptanceTests(unittest.TestCase):
+    """Acceptance of a git-built release: the artifact is the checkout's own commit, named by the nomination."""
+
+    setUp, git = ExecutionTests.setUp, ExecutionTests.git
+
+    def prepare(self):
+        config = {"validation": ['printf "%s" "$RELEASE_ARTIFACT"'], "verification_mode": "local",
+                  "acceptance_criteria": ["live"]}
+        (self.root / ".sdlc/config.json").write_text(json.dumps(config))
+        self.git("add", ".")
+        self.git("commit", "-qm", "Fixture")
+        self.head = self.git("rev-parse", "HEAD").stdout.decode().strip()
+        self.candidate = {"repo": "o/r", "sha": self.head, "artifact": self.head, "config_sha256": e.sha256(e.encoded(config))}
+
+    def run_acceptance(self, artifact, candidate=True, report_artifact="head", artifact_file=None, output="evidence"):
+        files = {}
+        for name, value in (("candidate", self.candidate if candidate is True else candidate),
+                            ("report", {"repo": "o/r", "sha": self.head,
+                                        "artifact": self.head if report_artifact == "head" else report_artifact,
+                                        "scenarios": [{"criterion": "live", "result": "passed", "observation": "Seen",
+                                                       "evidence": ["https://github.com/o/r/issues/1#issuecomment-1"]}]})):
+            if value is not None:
+                files[name] = self.folder / f"{name}.json"
+                files[name].write_text(json.dumps(value))
+        with contextlib.redirect_stdout(None):
+            return e.verify(self.root, "o/r", "acceptance", self.folder / output, artifact, artifact_file,
+                            files.get("candidate"), files.get("report"))
+
+    def test_the_nominated_commit_is_accepted(self):
+        self.prepare()
+        receipt = self.run_acceptance(self.head)
+        self.assertTrue(receipt["success"])
+        self.assertEqual(receipt["artifact"], self.head)
+        self.assertEqual(receipt["acceptance_report"]["artifact"], self.head)
+        self.assertEqual((self.folder / "evidence/command-1.log").read_text(), self.head)
+
+    def test_anything_else_is_refused_before_running(self):
+        self.prepare()
+        artifact_file = self.folder / "image.tar"
+        artifact_file.write_bytes(b"image")
+        cases = [("no nomination", dict(artifact=self.head, candidate=None), "immutable artifact digest"),
+                 ("no artifact", dict(artifact=None), "immutable artifact digest"),
+                 ("short sha", dict(artifact=self.head[:7], candidate=dict(self.candidate, artifact=self.head[:7])),
+                  "immutable artifact digest"),
+                 ("nomination names another artifact", dict(artifact=self.head, candidate=dict(self.candidate, artifact=None)),
+                  "immutable artifact digest"),
+                 ("another commit", dict(artifact="e" * 40, candidate=dict(self.candidate, artifact="e" * 40)),
+                  "immutable artifact digest"),
+                 ("with an artifact file", dict(artifact=self.head, artifact_file=artifact_file), "differ from requested"),
+                 ("report for another artifact", dict(artifact=self.head, report_artifact="e" * 40), "exact repository"),
+                 ("report with a null artifact", dict(artifact=self.head, report_artifact=None), "exact repository")]
+        for name, kwargs, message in cases:
+            with self.subTest(name), self.assertRaisesRegex(e.Failure, message):
+                self.run_acceptance(output=name.replace(" ", "-"), **kwargs)
+            self.assertFalse((self.folder / name.replace(" ", "-") / "receipt.json").exists())
+
+    def test_validation_never_takes_a_commit_artifact(self):
+        self.prepare()
+        with self.assertRaisesRegex(e.Failure, "Mutable artifact identity refused"):
+            e.verify(self.root, "o/r", "validation", self.folder / "evidence", self.head)
+        # Not even with a nomination naming the commit: only acceptance takes the git route.
+        candidate = self.folder / "candidate.json"
+        candidate.write_text(json.dumps(self.candidate))
+        with self.assertRaisesRegex(e.Failure, "Mutable artifact identity refused"):
+            e.verify(self.root, "o/r", "validation", self.folder / "evidence", self.head, candidate_file=candidate)
+        self.assertFalse((self.folder / "evidence").exists())
+
+
 class RetainedPolicyTests(unittest.TestCase):
     def setUp(self):
         self.sha = "a" * 40
@@ -257,6 +325,21 @@ class ReceiptTests(unittest.TestCase):
                  commands=[{"command": "bin/accept", "exit_code": 0}])
         with self.assertRaises(e.Failure):
             e.validate_receipt(r, "o/r", "a" * 40, self.config, "acceptance", "sha256:" + "2" * 64)
+
+    def test_commit_artifact_needs_the_git_route(self):
+        sha = "a" * 40
+        accepted = dict(self.receipt, phase="acceptance", artifact=sha, commands=[{"command": "bin/ci", "exit_code": 0},
+                                                                                  {"command": "bin/accept", "exit_code": 0}])
+        e.validate_receipt(accepted, "o/r", sha, self.config, "acceptance", sha, git=True)
+        for artifact, receipt_artifact, git in ((sha, sha, False), (None, None, False), (None, None, True),
+                                                (sha[:7], sha[:7], True), ("sha256:" + "2" * 64, "sha256:" + "2" * 64, True),
+                                                ("e" * 40, "e" * 40, True), (sha, None, True), (sha, "sha256:" + "2" * 64, True)):
+            with self.subTest(artifact=artifact, receipt=receipt_artifact, git=git), \
+                 self.assertRaisesRegex(e.Failure, "different artifact"):
+                e.validate_receipt(dict(accepted, artifact=receipt_artifact), "o/r", sha, self.config, "acceptance", artifact, git=git)
+        with self.assertRaisesRegex(e.Failure, "different artifact"):
+            e.validate_receipt(dict(accepted, sha=sha[:7], artifact=sha[:7]), "o/r", sha[:7], self.config, "acceptance",
+                               sha[:7], git=True)
 
     def test_publish_requires_log_review_before_api(self):
         with patch.object(e, "api") as api:

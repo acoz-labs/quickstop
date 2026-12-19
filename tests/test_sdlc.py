@@ -268,12 +268,226 @@ class CascadeTests(unittest.TestCase):
     def test_inventory_growth_prevents_completion(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);source=root/'source';source.mkdir();workspace=root/'work'
-            with patch.object(sdlc,'load_manifest',return_value={'schema':1,'version':'v','files':{}}), \
+            with patch.object(sdlc,'load_manifest',return_value={'schema':1,'version':'2026.11.05.12','files':{}}), \
                  patch.object(sdlc,'differences',return_value=[]), \
                  patch.object(sdlc,'run',side_effect=['a'*40,'']), \
+                 patch.object(sdlc,'check_source'), \
+                 patch.object(sdlc,'published_version',return_value='2026.11.05.12'), \
                  patch.object(sdlc,'inventory',side_effect=[[],['o/new']]):
                 with self.assertRaises(sdlc.Failure):sdlc.cascade(source,workspace,'o',verify=True)
             receipt=json.loads((workspace/'cascade-receipt.json').read_text())
             self.assertFalse(receipt['complete']);self.assertFalse(receipt['inventory_stable'])
+
+class FakeTemplateSource:
+    """Answers the gh and git calls the lag check makes, from made-up data only."""
+    def __init__(self, manifests, origin='https://github.com/o/template.git'):
+        self.manifests, self.origin, self.calls = manifests, origin, []
+    def __call__(self, *args, cwd=None):
+        self.calls.append(args)
+        if args[:4] == ('git', 'remote', 'get-url', 'origin'):
+            if self.origin is None: raise sdlc.Failure('git operation failed (exit 2)')
+            return self.origin + '\n'
+        if args[:2] == ('gh', 'api') and args[2:4] == ('-H', 'Accept: application/vnd.github.raw'):
+            repo = args[4].removeprefix('repos/').removesuffix('/contents/.sdlc/managed.json')
+            body = self.manifests.get(repo)
+            if body is None: raise sdlc.Failure('gh operation failed (exit 1)')
+            return body if isinstance(body, str) else json.dumps(body)
+        if args[:2] == ('git', 'rev-parse'): return 'a'*40
+        if args[:2] == ('git', 'status'): return ''
+        raise AssertionError(args)
+
+def manifest(version):
+    return {'schema': 1, 'version': version, 'files': {}}
+
+class LagTests(unittest.TestCase):
+    def behind(self, manifests, repos, *args):
+        fake = FakeTemplateSource(manifests)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sdlc, 'run', side_effect=fake), patch.object(sdlc, 'inventory', return_value=repos) as inventory, \
+             patch('sys.argv', ['sdlc', 'behind', '--org', 'o', *args]), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sdlc.main()
+        return code, out.getvalue(), err.getvalue(), fake, inventory
+    def test_repository_one_version_behind_is_reported(self):
+        code, out, err, _, _ = self.behind({'o/template': manifest('2026.11.05.11'), 'o/a': manifest('2026.11.05.11'),
+                                            'o/b': manifest('2026.11.05.10')}, ['o/a', 'o/b'], '--template', 'o/template')
+        self.assertEqual(code, 3)
+        report = json.loads(out)
+        self.assertEqual(report['behind'], ['o/b'])
+        self.assertEqual(report['repositories']['o/a'], {'version': '2026.11.05.11', 'state': 'current'})
+        self.assertIn('behind: o/b', err)
+    def test_current_repositories_pass(self):
+        code, out, err, _, _ = self.behind({'o/template': manifest('2026.11.05.11'), 'o/a': manifest('2026.11.05.11')},
+                                           ['o/a'], '--template', 'o/template')
+        self.assertEqual((code, err), (0, ''))
+        report = json.loads(out)
+        self.assertEqual((report['behind'], report['ahead'], report['unreadable']), ([], [], []))
+    def test_repository_ahead_of_template_is_not_current(self):
+        code, out, _, _, _ = self.behind({'o/a': manifest('2026.11.05.12')}, ['o/a'], '--latest', '2026.11.05.11')
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)['ahead'], ['o/a'])
+    def test_versions_compare_numerically(self):
+        code, out, _, _, _ = self.behind({'o/a': manifest('2026.11.05.9')}, ['o/a'], '--latest', '2026.11.05.11')
+        self.assertEqual((code, json.loads(out)['behind']), (3, ['o/a']))
+    def test_unreachable_template_fails_closed(self):
+        code, out, err, fake, inventory = self.behind({'o/a': manifest('2026.11.05.11')}, ['o/a'], '--template', 'o/gone')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('Cannot read the latest template version from o/gone', err)
+        self.assertIn('lag is unknown, not current', err)
+        self.assertEqual(len(fake.calls), 1)
+        inventory.assert_not_called()
+    def test_malformed_template_manifest_fails_closed(self):
+        for body in ['not json', [manifest('2026.11.05.11')], {'schema': 1}, manifest(20261105), manifest(None),
+                     manifest('2026.11.x'), manifest('')]:
+            with self.subTest(body=body):
+                code, out, err, _, inventory = self.behind({'o/template': body}, ['o/a'], '--template', 'o/template')
+                self.assertEqual((code, out), (1, ''))
+                self.assertIn('lag is unknown, not current', err)
+                inventory.assert_not_called()
+    def test_unreadable_repository_fails_the_check_over_a_behind_one(self):
+        code, out, err, _, _ = self.behind({'o/b': manifest('2026.11.05.10')}, ['o/a', 'o/b'], '--latest', '2026.11.05.11')
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertEqual((report['unreadable'], report['behind']), (['o/a'], ['o/b']))
+        self.assertIn('Lag check incomplete, not current: unreadable: o/a; behind: o/b', err)
+    def test_malformed_repository_manifests_are_unreadable(self):
+        for body in ['not json', [manifest('2026.11.05.11')], 'null', {'schema': 1}, manifest(20261105), manifest(None),
+                     manifest('2026.11.x'), manifest('2026.11.05'), manifest('2026.11.05.11.0'), manifest('١.٢')]:
+            with self.subTest(body=body):
+                code, out, _, _, _ = self.behind({'o/a': body}, ['o/a'], '--latest', '2026.11.05.11')
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out)['repositories']['o/a']['state'], 'unreadable')
+    def test_part_count_mismatch_is_unreadable_not_behind(self):
+        code, out, _, _, _ = self.behind({'o/a': manifest('2026.11.05')}, ['o/a'], '--latest', '2026.11.05.0')
+        report = json.loads(out)
+        self.assertEqual((code, report['unreadable'], report['behind']), (1, ['o/a'], []))
+    def test_malformed_latest_fails_before_any_read(self):
+        for value in ['1..2', '', 'v1', '2026.11.05.11 ']:
+            with self.subTest(value=value):
+                code, out, _, fake, inventory = self.behind({}, ['o/a'], '--latest', value)
+                self.assertEqual((code, out, fake.calls), (1, '', []))
+                inventory.assert_not_called()
+    def test_latest_reads_no_template(self):
+        code, _, _, fake, _ = self.behind({'o/a': manifest('2026.11.05.11')}, ['o/a'], '--latest', '2026.11.05.11')
+        self.assertEqual(code, 0)
+        self.assertEqual([c[4] for c in fake.calls], ['repos/o/a/contents/.sdlc/managed.json'])
+    def test_invalid_template_name_refused_before_any_request(self):
+        for value in ['a', 'a/b/c', '../x', 'a/..', './b', 'a b/c', 'a/b?ref=x', '', '/b']:
+            with self.subTest(value=value):
+                code, out, err, fake, inventory = self.behind({}, ['o/a'], '--template', value)
+                self.assertEqual((code, out, fake.calls), (1, '', []))
+                self.assertIn('Invalid repository name', err)
+                inventory.assert_not_called()
+    def test_inventory_failure_fails_closed(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sdlc, 'pages', side_effect=sdlc.Failure('gh operation failed (exit 1)')), \
+             patch('sys.argv', ['sdlc', 'behind', '--org', 'o', '--latest', '2026.11.05.11']), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(sdlc.main(), 1)
+        self.assertEqual(out.getvalue(), '')
+    def test_template_and_latest_are_exclusive_and_one_is_required(self):
+        for args in [[], ['--template', 'o/t', '--latest', '1']]:
+            with self.subTest(args=args), patch('sys.argv', ['sdlc', 'behind', '--org', 'o', *args]), \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit:
+                sdlc.main()
+            self.assertEqual(exit.exception.code, 2)
+
+class CascadeLagTests(unittest.TestCase):
+    def cascade(self, manifests, verify=True, version='2026.11.05.12', origin='https://github.com/o/template.git'):
+        fake = FakeTemplateSource(manifests, origin)
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        root = Path(folder.name); source = root/'source'; source.mkdir(); workspace = root/'work'
+        with patch.object(sdlc, 'load_manifest', return_value=manifest(version)), \
+             patch.object(sdlc, 'differences', return_value=[]), patch.object(sdlc, 'run', side_effect=fake), \
+             patch.object(sdlc, 'inventory', return_value=[]), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                sdlc.cascade(source, workspace, 'o', verify=verify)
+                error = None
+            except sdlc.Failure as e:
+                error = str(e)
+        path = workspace/'cascade-receipt.json'
+        return error, json.loads(path.read_text()) if path.exists() else None, fake
+    def test_source_matching_template_completes(self):
+        error, receipt, _ = self.cascade({'o/template': manifest('2026.11.05.12')})
+        self.assertIsNone(error)
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(receipt['lag'], {'behind': [], 'ahead': [], 'unreadable': []})
+    def test_source_older_than_template_fails_first(self):
+        error, receipt, fake = self.cascade({'o/template': manifest('2026.11.05.13')})
+        self.assertIn('Cascade source is 2026.11.05.12, but the template\'s default branch is 2026.11.05.13', error)
+        self.assertIn('cascade 2026.11.05.13 from a fresh clone of the merged template', error)
+        self.assertIsNone(receipt)
+    def test_source_newer_than_template_fails(self):
+        error, receipt, _ = self.cascade({'o/template': manifest('2026.11.05.11')})
+        self.assertIn('has not merged', error)
+        self.assertIsNone(receipt)
+    def test_source_check_fails_closed(self):
+        for manifests, origin, message in [
+                ({}, 'https://github.com/o/template.git', 'lag is unknown, not current'),
+                ({'o/template': manifest('2026.11.05.12')}, 'https://gitlab.com/o/template.git', 'not a GitHub repository'),
+                ({'o/template': manifest('2026.11.05.12')}, None, 'git operation failed'),
+                ({}, 'git@github.com:o/a/../b.git', 'Invalid repository name')]:
+            with self.subTest(origin=origin):
+                error, receipt, _ = self.cascade(manifests, origin=origin)
+                self.assertIn(message, error)
+                self.assertIsNone(receipt)
+    def test_ssh_origin_accepted(self):
+        error, _, _ = self.cascade({'o/template': manifest('2026.11.05.12')}, origin='git@github.com:o/template.git')
+        self.assertIsNone(error)
+    def verify_with(self, published, completes=False):
+        fake = FakeTemplateSource(dict(published, **{'o/template': manifest('2026.11.05.12')}))
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        root = Path(folder.name); source = root/'source'; source.mkdir(); workspace = root/'work'
+        repos = sorted(r for r in published)
+        self.source, self.workspace = source, workspace
+        def command(*args, cwd=None):
+            # The workspace clones agree with the template; only the API read differs.
+            if args[:2] == ('git', 'show'): return json.dumps(manifest('2026.11.05.12')) if args[2].endswith(sdlc.MANIFEST) else json.dumps({})
+            if args[:2] == ('git', 'clone') or args[:2] == ('git', 'fetch'): return ''
+            if args[:3] == ('git', 'remote', 'get-url') and Path(cwd) != source.resolve(): return 'https://github.com/' + repos[0] + '.git'
+            return fake(*args, cwd=cwd)
+        with patch.object(sdlc, 'load_manifest', return_value=manifest('2026.11.05.12')), \
+             patch.object(sdlc, 'differences', return_value=[]), patch.object(sdlc, 'run', side_effect=command), \
+             patch.object(sdlc, 'gh', return_value={'default_branch': 'main'}), patch.object(sdlc, 'validate_config'), \
+             patch.object(sdlc, 'inventory', return_value=repos), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                sdlc.cascade(source, workspace, 'o', verify=True)
+                error = None
+            except sdlc.Failure as e:
+                error = str(e)
+        self.assertEqual(error is None, completes)
+        return error, json.loads((workspace/'cascade-receipt.json').read_text())
+    def test_current_repository_completes_verify(self):
+        error, receipt = self.verify_with({'o/a': manifest('2026.11.05.12')}, completes=True)
+        self.assertEqual(receipt['repositories']['o/a']['state'], 'verified')
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(receipt['lag'], {'behind': [], 'ahead': [], 'unreadable': []})
+    def test_preparation_drops_stale_lag(self):
+        error, receipt = self.verify_with({'o/a': manifest('2026.11.05.11')})
+        self.assertEqual(receipt['lag']['behind'], ['o/a'])
+        workspace = self.workspace
+        with patch.object(sdlc, 'load_manifest', return_value=manifest('2026.11.05.12')), \
+             patch.object(sdlc, 'differences', return_value=[]), \
+             patch.object(sdlc, 'run', side_effect=FakeTemplateSource({})), \
+             patch.object(sdlc, 'inventory', return_value=[]), contextlib.redirect_stdout(io.StringIO()):
+            sdlc.cascade(self.source, workspace, 'o')
+        self.assertNotIn('lag', json.loads((workspace/'cascade-receipt.json').read_text()))
+    def test_repository_behind_on_default_branch_fails_verify(self):
+        error, receipt = self.verify_with({'o/a': manifest('2026.11.05.11')})
+        self.assertEqual(receipt['repositories']['o/a']['state'], 'verified')
+        self.assertEqual(receipt['lag']['behind'], ['o/a'])
+        self.assertFalse(receipt['complete'])
+        self.assertIn('not at target version 2026.11.05.12: behind: o/a', error)
+    def test_unreadable_repository_fails_verify(self):
+        error, receipt = self.verify_with({'o/a': 'not json'})
+        self.assertEqual(receipt['lag']['unreadable'], ['o/a'])
+        self.assertFalse(receipt['complete'])
+        self.assertIn('unreadable: o/a', error)
+    def test_preparation_makes_no_lag_call(self):
+        error, receipt, fake = self.cascade({}, verify=False)
+        self.assertIsNone(error)
+        self.assertNotIn('lag', receipt)
+        self.assertFalse(receipt['complete'])
+        self.assertFalse(any(c[:2] == ('gh', 'api') or c[:3] == ('git', 'remote', 'get-url') for c in fake.calls))
 
 if __name__=='__main__':unittest.main()

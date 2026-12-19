@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "2026.11.05.8",
+  "version": "2026.11.05.12",
   "files": {
     "AGENTS.md": {
-      "sha256": "973291b48f11f26891d4b64aabe8fcbe18b4aa74fca744e29b5d33dda6c307eb",
+      "sha256": "14d12ae00464f802452ec617ea5b1f7fcca5722be73f4f2459ab461378f953b8",
       "mode": "644"
     },
     "CONTRIBUTING.md": {
@@ -11,7 +11,7 @@
       "mode": "644"
     },
     "SDLC_VERSION": {
-      "sha256": "13fe9657b5850fb1c25e1d4f4fd7d96a255d1d3462e1c24b137b788eb4df3947",
+      "sha256": "5b3b6c7430910e851bfdf79ce27800d0e035464cc77e7ac558d11c4e03660496",
       "mode": "644"
     },
     ".github/ISSUE_TEMPLATE/feature.yml": {
@@ -19,15 +19,15 @@
       "mode": "644"
     },
     "bin/sdlc": {
-      "sha256": "efcadf2dca6e7388a6ce1fc525fd5c6e12093ccd975ed42e9befa17212a1f262",
+      "sha256": "a5033b04edbc4ae5be5ce9232d0261818948dd74f21df52213b5e2460baa429f",
       "mode": "755"
     },
     "bin/sdlc-evidence": {
-      "sha256": "933f6b9b9b664ac869eae1abc0a7ddcddb7e2fb760100c6ae28ca2af17d53a5a",
+      "sha256": "82781e7b3d706279c3c70600b8d004e3c630582f8b9477ee9bdb6bd59716a5d4",
       "mode": "755"
     },
     "bin/sdlc-release": {
-      "sha256": "deabf0da564691b4d5da9859e61802b17f8e64e55d9eeb450f35d9a933c0cd03",
+      "sha256": "43d0f3d5b7901346aed69ae724f381c2f89b42ab4ef0ba5006527dcb4049a03a",
       "mode": "755"
     },
     "bin/validate-solution-plans": {
@@ -39,15 +39,15 @@
       "mode": "755"
     },
     "tests/test_sdlc.py": {
-      "sha256": "986a2c848714224f084f00266efde78e06e0df99e34dd59ca5ea3b31cad45533",
+      "sha256": "db8f6c23114aa1039ef26c1137f6feba07376c7ae82db1c682463856abd1f102",
       "mode": "644"
     },
     "tests/test_sdlc_evidence.py": {
-      "sha256": "a4eea580d3ccc8f6d97946e7e5ce529cd341ff15b0eebec752af5cd308be037e",
+      "sha256": "7cd7556c0ed9c56b8336d66456f03806a49111db74b4b51c13b40136d322f534",
       "mode": "644"
     },
     "tests/test_sdlc_release.py": {
-      "sha256": "3733ed80fafda58eb1459f8b10348cfef9261b89cd234f67b559d1744fef1310",
+      "sha256": "57a8d620849ca9ab21bc2d73e2c1ea4f2e53da72384b97528dd16aaef5590594",
       "mode": "644"
     },
     "tests/test_sdlc_plans.py": {
@@ -55,15 +55,15 @@
       "mode": "644"
     },
     "docs/operations/sdlc.md": {
-      "sha256": "d22508b43ddb18a663c611fe04ccc0a51a682e6f05110b8ef7c0e1434f1afe32",
+      "sha256": "9b264901880d0b8cc5701fb096a71b9a338b6648a6e8332d983d8d996291512d",
       "mode": "644"
     },
     "docs/operations/repo-standard.md": {
-      "sha256": "9b68fef726b92dfd0dbd5f73e915c6873e60edc97c85de8cd723c4d913444a07",
+      "sha256": "a370bbb6b071d155523858bd0bf35383173a2ad8c972765a7e95c8f1e462ce09",
       "mode": "644"
     },
     "docs/operations/local-verification.md": {
-      "sha256": "d9d3e7450ed5ecc528926a606c7126eb92d38a94318c29ff590ba96af0770a93",
+      "sha256": "48815dbe65f464e969e4ab98fcb66ce3ae89f07ea1d4fcf4dbd326a5e2b30e19",
       "mode": "644"
     },
     "docs/changes/README.md": {
