@@ -2,13 +2,20 @@
 """Nominate, gate and promote an immutable candidate without a workflow runner."""
 import argparse
 import base64
+import hashlib
+import http.client
 import importlib.machinery
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 loader = importlib.machinery.SourceFileLoader("delivery_evidence", str(Path(__file__).resolve().with_name("sdlc-evidence")))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -19,6 +26,28 @@ review_spec = importlib.util.spec_from_loader(review_loader.name, review_loader)
 review = importlib.util.module_from_spec(review_spec)
 review_loader.exec_module(review)
 MARKER = "<!-- sdlc-candidate-v1 -->"
+MAINTENANCE_NAME = re.compile(r"[0-9]+\.x")
+VERSION_TAG = re.compile(r"v?[0-9]+\.")
+DECLARATION_COMMITS = 1000
+RANGE_PAGES = 100
+GITHUB_COMMITTER = "noreply@github.com"
+MAINTENANCE_KEY, GIT_KEY, RETIRED_KEY = "maintenance_branches", "git_release", "git_release_retired"
+LABELS = {MAINTENANCE_KEY: "Maintenance branch declaration", GIT_KEY: "Git release declaration",
+          RETIRED_KEY: "Git release retirement"}
+STICKY = "This repository has declared a git-built release; a sha256 artifact needs a reviewed retirement (git_release_retired)"
+SAME_COMMIT = "Remove git_release and add git_release_retired in the same commit"
+# git with nothing from the caller's environment that could pick another repository, graft
+# file or replacement; it never fetches, so a missing object refuses.
+GIT = ["git", "-c", "core.useReplaceRefs=false"]
+GIT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+# Modes git reads as a folder and as a regular file, including the ones old git wrote.
+TREE_MODES, FILE_MODES = {b"40000", b"040000"}, {b"100644", b"100755", b"100664"}
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
+GIT_URL = re.compile(r"https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}/up")
+DEPLOY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+COMMIT_READS, COMMIT_INTERVAL, COMMIT_TIMEOUT = 3, 10, 10
+GIT_COMBINED = "A git-built release cannot use a maintenance branch or a transition policy"
+GIT_PROFILE = "A git-built release needs the service delivery profile"
 
 
 def remote_config(repo, sha):
@@ -88,6 +117,409 @@ def on_default_branch(repo, sha):
         raise e.Failure("Release candidate must be on the default branch")
 
 
+def reviewed(repo, sha, base, documentation_exempt=True):
+    try:
+        return review.reviewed_commit(repo, sha, base, documentation_exempt)
+    except review.Failure as error:
+        raise e.Failure(str(error))
+
+
+def parse_policy(raw, pairs_hook):
+    """The one parse of a policy file's raw bytes, shared by the API reader and the local history walk,
+    so both accept the same encodings (UTF-8 with or without a byte-order mark, UTF-16, UTF-32)."""
+    return json.loads(raw, object_pairs_hook=pairs_hook)
+
+
+def policy_at(repo, sha):
+    """The delivery policy at a commit; None when the file is absent. Duplicate keys refuse."""
+    if not source_has_config(repo, sha):
+        return None
+
+    def unique(pairs):
+        # A duplicate key would let a diff change the file but not the parsed value, hiding a revocation.
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise e.Failure("Delivery policy has a duplicate key")
+        return dict(pairs)
+    content = e.api(f"repos/{repo}/contents/.sdlc/config.json?ref={sha}")
+    policy = parse_policy(base64.b64decode(content["content"]), unique)
+    if not isinstance(policy, dict):
+        raise e.Failure("Delivery policy is not an object")
+    return policy
+
+
+def declared_value(repo, sha, key=MAINTENANCE_KEY):
+    """A declaration at a commit; None when the key or the policy file is absent."""
+    policy = policy_at(repo, sha)
+    return None if policy is None else policy.get(key)
+
+
+def policy_tree(repo, tree):
+    """The .sdlc tree id in a root tree; None when absent. Errors never read as absent."""
+    root = e.api(f"repos/{repo}/git/trees/{tree}")
+    if root.get("truncated"):
+        raise e.Failure("Cannot establish complete source tree")
+    matches = [entry for entry in root["tree"] if entry["path"] == ".sdlc"]
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0]["type"] != "tree":
+        raise e.Failure("Unexpected source policy path")
+    return matches[0]["sha"]
+
+
+def declaration_change(repo, default, head, key=MAINTENANCE_KEY):
+    """The newest commit on the default branch's first-parent chain that changed the declaration.
+
+    A path-filtered history would follow whichever merge parent matches, so a merge could hide
+    a revocation and an unreviewed restore; every first-parent step is compared instead. A
+    pushed merge can choose its first parent too, so every merge on the walk must be a reviewed
+    PR's own GitHub-made merge: its first parent is then the branch's real history."""
+    commits, policy = {}, {}
+
+    def load(sha):
+        if sha not in commits:
+            commits.update((item["sha"], item) for item in e.api(f"repos/{repo}/commits?sha={sha}&per_page=100"))
+            if sha not in commits:
+                raise e.Failure("Cannot establish default branch history")
+        if sha not in policy:
+            policy[sha] = policy_tree(repo, commits[sha]["commit"]["tree"]["sha"])
+        return [p["sha"] for p in commits[sha]["parents"]]
+
+    sha = head
+    for _ in range(DECLARATION_COMMITS):
+        parents = load(sha)
+        if not parents:
+            return sha
+        if len(parents) > 1:
+            # GitHub signs the merges it makes, with the base tip at merge time as first parent; a
+            # pushed merge can't carry that signature. (A PR's base.sha goes stale when the base moves.)
+            commit = commits[sha]["commit"]
+            made_by_github = (commit["committer"].get("email") == GITHUB_COMMITTER
+                              and (commit.get("verification") or {}).get("verified") is True)
+            pr = reviewed(repo, sha, default, documentation_exempt=False)
+            if not made_by_github or pr["merge_commit_sha"] != sha or pr["head"]["sha"] not in parents[1:]:
+                raise e.Failure("Every merge on the default branch since the declaration must be a reviewed PR's own merge")
+        load(parents[0])
+        if policy[sha] != policy[parents[0]] and declared_value(repo, sha, key) != declared_value(repo, parents[0], key):
+            return sha
+        sha = parents[0]
+    raise e.Failure(f"{LABELS[key]} history exceeds the review bound")
+
+
+def declaration_provenance(repo, default, head, value, key=MAINTENANCE_KEY, change=None):
+    """Require the newest change to the declaration to be a reviewed PR whose own diff made it."""
+    pr = reviewed(repo, change or declaration_change(repo, default, head, key), default, documentation_exempt=False)
+    merge_base = e.api(f"repos/{repo}/compare/{pr['base']['sha']}...{pr['head']['sha']}")["merge_base_commit"]["sha"]
+    if declared_value(repo, pr["head"]["sha"], key) != value or declared_value(repo, merge_base, key) == value:
+        raise e.Failure(f"{LABELS[key]} was not made by its reviewed PR")
+    return pr
+
+
+class LocalHistory:
+    """Commits, trees and policy files read from a local clone, each re-hashed against its id.
+
+    The clone supplies objects only: the walk starts at the head GitHub reports, parents come from
+    verified commit bodies, and a missing, forged or unreadable object refuses instead of
+    shrinking the history. Git checks hashes when it fetches, not when it reads."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_ENV)
+        self.objects, self.commits, self.policies, self.declarations = {}, {}, {}, {}
+        lines = self.git("rev-parse", "--is-shallow-repository", "--git-path", "info/grafts").splitlines()
+        if len(lines) != 2 or lines[0] != "false":
+            self.refuse("shallow clone")
+        if (self.root / lines[1]).exists():
+            self.refuse("graft file")
+        for entry in self.git("config", "--list", "-z").split("\0"):
+            key, _, value = entry.partition("\n")
+            key = key.lower()
+            if key == "extensions.partialclone" or (
+                    key.startswith("remote.") and key.endswith(".promisor") and value.lower() not in {"false", "no", "off", "0"}):
+                self.refuse("partial clone")
+            if key == "extensions.objectformat" and value.lower() != "sha1":
+                self.refuse(f"object format {value}")
+        try:
+            self.process = subprocess.Popen(GIT + ["cat-file", "--batch"], cwd=self.root, env=self.env,
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.refuse("cannot run git")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.wait()
+
+    def refuse(self, reason):
+        raise e.Failure(f"Cannot read the default branch's history in {self.root} ({reason}); "
+                        "use a full, unfiltered clone and fetch it")
+
+    def git(self, *args):
+        try:
+            p = subprocess.run(GIT + list(args), cwd=self.root, env=self.env, capture_output=True, text=True)
+        except OSError:
+            self.refuse("not a git clone")
+        if p.returncode:
+            self.refuse("not a git clone")
+        return p.stdout
+
+    def read(self, oid, kind, head=False):
+        """An object's body, only if git has it under that id and type and it hashes to the id."""
+        if (oid, kind) in self.objects:
+            return self.objects[oid, kind]
+        if not FULL_SHA.fullmatch(oid):
+            self.refuse(f"invalid object id {oid[:64]!r}")
+        try:
+            self.process.stdin.write(oid.encode() + b"\n")
+            self.process.stdin.flush()
+            header = self.process.stdout.readline().split()
+            if header == [oid.encode(), b"missing"]:
+                if head:
+                    raise e.Failure(f"{self.root} lacks the default branch head {oid}; fetch it and rerun")
+                self.refuse(f"missing object {oid}")
+            if len(header) != 3 or header[0] != oid.encode() or header[1] != kind.encode() or not header[2].isdigit():
+                self.refuse(f"unexpected object {oid}")
+            size = int(header[2])
+            body = self.process.stdout.read(size + 1)
+        except (OSError, ValueError):
+            self.refuse(f"cannot read object {oid}")
+        if len(body) != size + 1 or body[-1:] != b"\n":
+            self.refuse(f"short read of object {oid}")
+        body = body[:-1]
+        if hashlib.sha1(f"{kind} {size}\0".encode() + body).hexdigest() != oid:
+            self.refuse(f"hash mismatch on object {oid}")
+        self.objects[oid, kind] = body
+        return body
+
+    def commit(self, oid, head=False):
+        """A commit's tree and parents, from its header only: tree first, then its parent lines."""
+        if oid not in self.commits:
+            lines = self.read(oid, "commit", head).split(b"\n\n", 1)[0].split(b"\n")
+
+            def field(line, name):
+                value = line[len(name) + 1:].decode("ascii", "replace")
+                if not line.startswith(name + b" ") or not FULL_SHA.fullmatch(value):
+                    self.refuse(f"malformed commit {oid}")
+                return value
+            tree, parents, rest = field(lines[0], b"tree"), [], 1
+            while rest < len(lines) and lines[rest].startswith(b"parent "):
+                parents.append(field(lines[rest], b"parent"))
+                rest += 1
+            if any(line.startswith((b"tree ", b"parent ")) for line in lines[rest:]):
+                self.refuse(f"malformed commit {oid}")
+            self.commits[oid] = (tree, parents)
+        return self.commits[oid]
+
+    def entry(self, tree, name):
+        """The (mode, id) of one name in a tree; None when absent. A repeated name refuses."""
+        body, i, found = self.read(tree, "tree"), 0, []
+        while i < len(body):
+            space = body.find(b" ", i)
+            nul = body.find(b"\0", space + 1) if space >= 0 else -1
+            if space < 0 or nul < 0 or nul + 21 > len(body):
+                self.refuse(f"truncated tree {tree}")
+            if body[space + 1:nul] == name:
+                found.append((body[i:space], body[nul + 1:nul + 21].hex()))
+            i = nul + 21
+        if len(found) > 1:
+            self.refuse(f"repeated {name.decode()} in tree {tree}")
+        return found[0] if found else None
+
+    def declares(self, oid):
+        """Whether a commit's .sdlc/config.json has a top-level git_release key, whatever its value."""
+        if oid not in self.declarations:
+            folder = self.entry(self.commit(oid)[0], b".sdlc")
+            policy = None
+            if folder is not None:
+                if folder[0] not in TREE_MODES:
+                    self.refuse(f".sdlc is not a folder in commit {oid}")
+                policy = self.entry(folder[1], b"config.json")
+                if policy is not None and policy[0] not in FILE_MODES:
+                    self.refuse(f".sdlc/config.json is not a regular file in commit {oid}")
+            self.declarations[oid] = policy is not None and self.blob_declares(policy[1])
+        return self.declarations[oid]
+
+    def blob_declares(self, blob):
+        if blob not in self.policies:
+            try:
+                # A duplicate key keeps its last value but not its presence, so it can't hide the key.
+                parsed = parse_policy(self.read(blob, "blob"), dict)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # Not JSON in any runtime: #48's reader refuses this file outright, so no release used it.
+                parsed = None
+            except (ValueError, RecursionError):
+                # Limits that depend on the runtime or the call depth (integer digits, nesting) could
+                # let #48's reader accept what this walk can't read, so they refuse.
+                self.refuse(f"policy file {blob} is too large or deep to read")
+            self.policies[blob] = isinstance(parsed, dict) and GIT_KEY in parsed
+        return self.policies[blob]
+
+    def reachable(self, head):
+        """Every commit reachable from head through every parent."""
+        seen, stack = set(), [head]
+        while stack:
+            sha = stack.pop()
+            if sha not in seen:
+                seen.add(sha)
+                stack.extend(self.commit(sha)[1])
+        return seen
+
+
+def retirement(repo, default, head, policy, root):
+    """Refuse a sha256 artifact once the default branch's history has declared git_release, unless
+    the commit that removed it also added a reviewed retirement.
+
+    Every commit reachable from the head is read, through every parent: a pushed fast-forward merge
+    can choose its own first parent, but it can't make an ancestor unreachable."""
+    retired = policy is not None and RETIRED_KEY in policy
+    with LocalHistory(root) as history:
+        history.commit(head, head=True)
+        commits = history.reachable(head)
+        # Every commit is read, in a fixed order, so an unreadable one always refuses.
+        if not [sha for sha in sorted(commits) if history.declares(sha)]:
+            if retired:
+                raise e.Failure("Invalid git release retirement: this history never declared git_release")
+            return
+        if not retired:
+            raise e.Failure(STICKY)
+        value = policy[RETIRED_KEY]
+        if not isinstance(value, dict) or set(value) != {"issue"} or type(value["issue"]) is not int or value["issue"] < 1:
+            raise e.Failure("Invalid git release retirement")
+        change = declaration_change(repo, default, head, RETIRED_KEY)
+        declaration_provenance(repo, default, head, value, RETIRED_KEY, change)
+        parents = history.commit(change)[1]
+        if history.declares(change) or not parents or not history.declares(parents[0]):
+            raise e.Failure(SAME_COMMIT)
+        # Branches forked before the retirement inherit the key; only a commit that adds it back counts.
+        for sha in sorted(commits - history.reachable(change)):
+            parents = history.commit(sha)[1]
+            if history.declares(sha) and (not parents or not all(history.declares(p) for p in parents)):
+                raise e.Failure(f"git_release was declared again after its retirement (commit {sha}); retire it again")
+
+
+def release_route(repo, sha, artifact, root=Path(".")):
+    """The declared running-commit URL for a git-built release, or None for a sha256 one.
+
+    Only the default branch's policy decides. The key's mere presence refuses sha256 artifacts,
+    so an unreviewed or invalid declaration can block them but never enable a git release; once
+    its history has declared the key, so does that history, until a reviewed retirement."""
+    default = e.api(f"repos/{repo}")["default_branch"]
+    head = e.api(f"repos/{repo}/commits/{default}")["sha"]
+    policy = policy_at(repo, head)
+    declared = policy is not None and GIT_KEY in policy
+    if e.immutable(artifact):
+        if declared:
+            raise e.Failure("This repository declares a git-built release; the artifact is the commit")
+        retirement(repo, default, head, policy, root)
+        return None
+    if not declared:
+        raise e.Failure("Full commit and immutable artifact digest required")
+    if artifact != sha or not FULL_SHA.fullmatch(sha or ""):
+        raise e.Failure("A git-built release's artifact is its full commit sha")
+    value = policy[GIT_KEY]
+    if not isinstance(value, dict) or set(value) != {"url"} or not isinstance(value["url"], str) \
+            or not GIT_URL.fullmatch(value["url"]):
+        raise e.Failure("Invalid git release declaration")
+    declaration_provenance(repo, default, head, value, GIT_KEY)
+    return value["url"]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def served_commit(url):
+    """The one x-release-commit value a 200 answer from url carries, without following redirects."""
+    # Cloudflare's browser check refuses urllib's default agent (403, error 1010), so name the tool.
+    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "User-Agent": f"sdlc-release/{review.VERSION}"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=COMMIT_TIMEOUT) as response:
+            status, values = response.status, response.headers.get_all("x-release-commit") or []
+    except urllib.error.HTTPError as error:
+        raise e.Failure(f"{url} answered {error.code}; the running-commit check needs 200")
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise e.Failure(f"Cannot read the running commit from {url} ({type(error).__name__})")
+    if status != 200 or len(values) != 1:
+        raise e.Failure(f"{url} answered {status} with {len(values)} x-release-commit headers; it must answer 200 with one")
+    return values[0]
+
+
+def running_commit(url, sha):
+    """Read the live service's commit three times; every read must be the accepted full sha."""
+    for read in range(COMMIT_READS):
+        if read:
+            time.sleep(COMMIT_INTERVAL)
+        commit = served_commit(url)
+        if commit != sha:
+            raise e.Failure(f"{url} reports commit {commit[:64]!r}, not the accepted {sha}; it must send the full sha. "
+                            "Rerun once the host serves the accepted commit")
+    return {"url": url, "running_commit": sha}
+
+
+def deploy_id(value):
+    if not isinstance(value, str) or not DEPLOY_ID.fullmatch(value):
+        raise e.Failure("Invalid deploy id")
+    return value
+
+
+def on_maintenance_branch(repo, sha, name):
+    """Accept a candidate on a maintenance branch declared, reviewed, on the default branch."""
+    default = e.api(f"repos/{repo}")["default_branch"]
+    head = e.api(f"repos/{repo}/commits/{default}")["sha"]
+    value = declared_value(repo, head)
+    names = [] if value is None else value
+    if not isinstance(names, list) or any(not isinstance(n, str) or not MAINTENANCE_NAME.fullmatch(n) or n == default
+                                          for n in names) or len(set(names)) != len(names):
+        raise e.Failure("Invalid maintenance branch declaration")
+    if name not in names:
+        raise e.Failure(f"{name} is not a declared maintenance branch")
+    declaration_provenance(repo, default, head, value)
+    ref = "refs/heads/" + urllib.parse.quote(name, safe="")
+    if e.api(f"repos/{repo}/compare/{sha}...{ref}")["status"] not in {"ahead", "identical"}:
+        raise e.Failure(f"Release candidate must be on maintenance branch {name}")
+    commits = []
+    for page in range(1, RANGE_PAGES + 1):
+        data = e.api(f"repos/{repo}/compare/{head}...{sha}?per_page=100&page={page}")
+        commits.extend(c["sha"] for c in data["commits"])
+        if len(commits) >= data["total_commits"]:
+            break
+    else:
+        raise e.Failure("Maintenance range exceeds the review bound")
+    for commit in commits:
+        reviewed(repo, commit, name)
+
+
+def in_line_tags(repo, sha, name):
+    major = name.split(".")[0]
+    versions = [t["name"] for t in e.pages(f"repos/{repo}/tags") if t["commit"]["sha"] == sha and VERSION_TAG.match(t["name"])]
+    if any(not re.match(rf"v?{major}\.", tag) for tag in versions):
+        raise e.Failure(f"Maintenance release has a version tag outside {major}.*; remove it and rerun finalize")
+    if not versions:
+        raise e.Failure(f"Maintenance release needs a {major}.* or v{major}.* tag on the candidate; tag it and rerun finalize")
+
+
+def latest_on_default(repo):
+    owner, name = repo.split("/")
+    query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){latestRelease{tagCommit{oid}}}}"
+    data = e.api("graphql", {"query": query, "variables": {"owner": owner, "name": name}})
+    # A null latestRelease means no release; anything else unexpected must not read as "none".
+    repository = (data.get("data") or {}).get("repository")
+    if data.get("errors") or not isinstance(repository, dict) or "latestRelease" not in repository:
+        raise e.Failure("Cannot establish the latest release")
+    if repository["latestRelease"] is None:
+        return
+    commit = (repository["latestRelease"].get("tagCommit") or {}).get("oid")
+    if not commit:
+        raise e.Failure("Cannot establish the latest release")
+    branch = e.api(f"repos/{repo}")["default_branch"]
+    if e.api(f"repos/{repo}/compare/{commit}...{branch}")["status"] not in {"ahead", "identical"}:
+        raise e.Failure("The latest release is not on the default branch; mark a default-branch release latest and rerun finalize")
+
+
 def implementation(repo, sha, prs):
     if not prs:
         raise e.Failure("Declare the complete implementation PR set")
@@ -111,11 +543,21 @@ def implementation(repo, sha, prs):
     return result
 
 
-def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None):
+def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None, branch=None, root=Path(".")):
     e.identity(repo, actor)
-    if not e.immutable(artifact) or len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+    if not FULL_SHA.fullmatch(sha):
         raise e.Failure("Full commit and immutable artifact digest required")
-    on_default_branch(repo, sha)
+    if branch is not None and policy_sha is not None:
+        raise e.Failure("A maintenance release cannot use a transition policy")
+    git = release_route(repo, sha, artifact, root)
+    if git is not None and (branch is not None or policy_sha is not None):
+        raise e.Failure(GIT_COMBINED)
+    if branch is None:
+        on_default_branch(repo, sha)
+    elif policy_sha is not None:
+        raise e.Failure("A maintenance release cannot use a transition policy")
+    else:
+        on_maintenance_branch(repo, sha, branch)
     subject = e.api(f"repos/{repo}/issues/{issue}")
     if subject["state"] != "open" or "pull_request" in subject:
         raise e.Failure("Nomination requires an open delivery issue")
@@ -125,6 +567,8 @@ def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None):
         raise e.Failure(f"Release authority belongs to {authority}; use its issue and candidate procedure")
     if config.get("delivery_profile") not in {"service", "artifact"}:
         raise e.Failure("Repository has no release target")
+    if git is not None and config.get("delivery_profile") != "service":
+        raise e.Failure(GIT_PROFILE)
     e.commands_for(config, "acceptance")
     impl = implementation(repo, sha, prs)
     if actor.lower() in {p["author"].lower() for p in impl}:
@@ -134,6 +578,8 @@ def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None):
     candidate = {"schema": 1, "repo": repo, "issue": issue, "sha": sha, "artifact": artifact,
                  "implementation": impl, "spec_sha256": e.sha256((subject.get("body") or "").encode()),
                  "config_sha256": e.sha256(e.encoded(config))}
+    if branch is not None:
+        candidate["branch"] = branch
     if policy_sha is not None:
         candidate["policy_sha"] = policy_sha
         candidate["policy_review"] = reviewed_policy(repo, policy_sha)
@@ -164,10 +610,29 @@ def latest_candidate(repo, issue):
     return max(candidates, key=lambda pair: pair[0])[1]
 
 
-def gate(repo, issue, sha, artifact, actor):
+def gate(repo, issue, sha, artifact, actor, root=Path(".")):
     e.identity(repo, actor)
-    on_default_branch(repo, sha)
-    candidate = latest_candidate(repo, issue)
+    # A nomination comment can be written by hand: every git-route condition is checked again here.
+    git = release_route(repo, sha, artifact, root)
+    try:
+        on_default_branch(repo, sha)
+        refused = None
+    except e.Failure as error:
+        refused = error
+    try:
+        candidate = latest_candidate(repo, issue)
+    except e.Failure:
+        if refused:
+            raise refused
+        raise
+    if git is not None and ("branch" in candidate or "policy_sha" in candidate):
+        raise e.Failure(GIT_COMBINED)
+    if "branch" in candidate:
+        if candidate.get("policy_sha"):
+            raise e.Failure("A maintenance release cannot use a transition policy")
+        on_maintenance_branch(repo, sha, candidate["branch"])
+    elif refused:
+        raise refused
     if candidate["sha"] != sha or candidate["artifact"] != artifact:
         raise e.Failure("Requested release differs from latest nomination")
     subject = e.api(f"repos/{repo}/issues/{issue}")
@@ -178,6 +643,8 @@ def gate(repo, issue, sha, artifact, actor):
         raise e.Failure("Policy review provenance changed or is missing; nominate again")
     if e.sha256(e.encoded(config)) != candidate["config_sha256"]:
         raise e.Failure("Candidate configuration changed")
+    if git is not None and config.get("delivery_profile") != "service":
+        raise e.Failure(GIT_PROFILE)
     actual = implementation(repo, sha, [p["number"] for p in candidate["implementation"]])
     if actual != candidate["implementation"]:
         raise e.Failure("Implementation set changed")
@@ -185,12 +652,16 @@ def gate(repo, issue, sha, artifact, actor):
     if actor.lower() in {a.lower() for a in authors}:
         raise e.Failure("Implementation author cannot promote their own release")
     evidence = e.trusted_receipt(repo, issue, sha, config, "acceptance", authors,
-                                 artifact=artifact, candidate_sha256=e.sha256(e.encoded(candidate)))
-    return {"candidate": candidate, "acceptance": evidence, "config": config}
+                                 artifact=artifact, candidate_sha256=e.sha256(e.encoded(candidate)),
+                                 git=git is not None)
+    checked = {"candidate": candidate, "acceptance": evidence, "config": config}
+    if git is not None:
+        checked["git_release"] = git
+    return checked
 
 
 def release(root, repo, issue, sha, artifact, actor, output, resume=False):
-    checked = gate(repo, issue, sha, artifact, actor)
+    checked = gate(repo, issue, sha, artifact, actor, root)
     if checked["candidate"].get("policy_sha"):
         raise e.Failure("Retained transition requires the reviewed same-byte runbook and record path; generic promotion cannot run newer scripts in old source")
     root, output = root.resolve(), output.resolve()
@@ -222,6 +693,15 @@ def release(root, repo, issue, sha, artifact, actor, output, resume=False):
         phases = ["promotion", "release_verification"]
     env = os.environ.copy()
     env.update(RELEASE_SHA=sha, RELEASE_ARTIFACT=artifact, RELEASE_ISSUE=str(issue))
+    # Only a maintenance candidate's publisher sees this; a value left in the shell never reaches another release.
+    env.pop("RELEASE_MAINTENANCE_BRANCH", None)
+    if "branch" in checked["candidate"]:
+        env["RELEASE_MAINTENANCE_BRANCH"] = checked["candidate"]["branch"]
+    # Likewise only a git-built release's promotion may report the host's deploy id.
+    env.pop("RELEASE_DEPLOY_ID_FILE", None)
+    deploy_file = output / "deploy-id"
+    if "git_release" in checked:
+        env["RELEASE_DEPLOY_ID_FILE"] = str(deploy_file)
 
     def save():
         tmp = receipt_file.with_suffix(".tmp")
@@ -243,13 +723,20 @@ def release(root, repo, issue, sha, artifact, actor, output, resume=False):
             save()
             if p.returncode:
                 raise e.Failure("Release failed; inspect receipt and reconcile deployed state/rollback before retry")
+    if "git_release" in checked:
+        live = running_commit(checked["git_release"], sha)
+        if deploy_file.is_symlink():
+            raise e.Failure("Symlink deploy id refused")
+        if deploy_file.exists():
+            live["deploy_id"] = deploy_id(deploy_file.read_text().strip())
+        receipt["git_release"] = live
     receipt["state"] = "verified"
     save()
     print(str(receipt_file))
     return receipt
 
 
-def finalize(receipt_file, actor, logs_reviewed, summary, close=False):
+def finalize(receipt_file, actor, logs_reviewed, summary, close=False, root=Path(".")):
     if not logs_reviewed or not summary.strip():
         raise e.Failure("Read the release logs for secrets and customer data (local paths are redacted automatically) and provide a release summary")
     receipt = json.loads(receipt_file.read_text())
@@ -257,7 +744,7 @@ def finalize(receipt_file, actor, logs_reviewed, summary, close=False):
     repo, issue = candidate["repo"], candidate["issue"]
     if receipt.get("state") != "verified" or not (receipt.get("commands") or receipt.get("release_report")):
         raise e.Failure("Release must have verified deployment evidence")
-    checked = gate(repo, issue, candidate["sha"], candidate["artifact"], actor)
+    checked = gate(repo, issue, candidate["sha"], candidate["artifact"], actor, root)
     if checked["candidate"] != candidate:
         raise e.Failure("Release receipt belongs to a superseded nomination")
     if receipt.get("release_report"):
@@ -269,6 +756,18 @@ def finalize(receipt_file, actor, logs_reviewed, summary, close=False):
         latest = verification[-len(required):]
         if [c["command"] for c in latest] != required or any(c["exit_code"] != 0 for c in latest):
             raise e.Failure("Release verification is incomplete or failed")
+    if "branch" in candidate:
+        in_line_tags(repo, candidate["sha"], candidate["branch"])
+        latest_on_default(repo)
+    if "git_release" in checked:
+        live = receipt.get("git_release")
+        if not isinstance(live, dict) or live.get("running_commit") != candidate["sha"] \
+                or live.get("url") != checked["git_release"] or set(live) - {"url", "running_commit", "deploy_id"}:
+            raise e.Failure("A git-built release needs its running-commit check for this commit and declared URL")
+        if "deploy_id" in live:
+            deploy_id(live["deploy_id"])
+    elif "git_release" in receipt:
+        raise e.Failure("Only a declared git-built release carries a running-commit check")
     redactor = e.local_redactor()
     logs = e.prepared_logs(receipt_file.parent, receipt["commands"], redactor)
     published = dict(receipt, actor=actor, summary=summary, redaction=e.REDACTION,
@@ -284,8 +783,8 @@ def finalize(receipt_file, actor, logs_reviewed, summary, close=False):
     return result
 
 
-def record_runbook(repo, issue, sha, artifact, actor, report_file, output):
-    checked = gate(repo, issue, sha, artifact, actor)
+def record_runbook(repo, issue, sha, artifact, actor, report_file, output, root=Path(".")):
+    checked = gate(repo, issue, sha, artifact, actor, root)
     report = json.loads(report_file.read_text())
     if not e.report_passes(report, checked["config"].get("release_criteria"), repo, sha, artifact):
         raise e.Failure("Runbook verification failed; retain findings and reconcile delivery")
@@ -295,6 +794,11 @@ def record_runbook(repo, issue, sha, artifact, actor, report_file, output):
         raise e.Failure("Retain earlier attempts; use a new receipt path")
     receipt = {"schema": 1, "candidate": checked["candidate"], "acceptance": checked["acceptance"],
                "actor": actor, "state": "verified", "commands": [], "release_report": report}
+    if "git_release" in checked:
+        live = running_commit(checked["git_release"], sha)
+        if "deploy_id" in report:
+            live["deploy_id"] = deploy_id(report["deploy_id"])
+        receipt["git_release"] = live
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(receipt, indent=2) + "\n")
     output.chmod(0o600)
@@ -311,8 +815,11 @@ def main():
     p.add_argument("--logs-reviewed", action="store_true")
     p.add_argument("--summary", required=True)
     p.add_argument("--close", action="store_true", help="Close the delivery issue when this completes its scope")
+    history = "A full, fetched clone of the repository; its history decides whether a sha256 artifact may release"
+    p.add_argument("--root", type=Path, default=Path.cwd(), help=history)
     for name in ("nominate", "gate", "promote", "record"):
         p = sub.add_parser(name)
+        p.add_argument("--root", type=Path, default=Path.cwd(), help=history)
         p.add_argument("--repo", required=True)
         p.add_argument("--issue", type=int, required=True)
         p.add_argument("--sha", required=True)
@@ -320,10 +827,10 @@ def main():
         p.add_argument("--expected-actor", required=True)
         if name == "nominate":
             p.add_argument("--policy-sha", help="Reviewed immutable pre-adoption transition policy revision")
+            p.add_argument("--branch", help="Maintenance branch declared in the default branch's .sdlc/config.json")
             p.add_argument("--pr", type=int, action="append", required=True)
             p.add_argument("--output", type=Path, required=True)
         if name == "promote":
-            p.add_argument("--root", type=Path, default=Path.cwd())
             p.add_argument("--output", type=Path, required=True)
             p.add_argument("--resume", action="store_true")
         if name == "record":
@@ -332,13 +839,15 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "finalize":
-            finalize(args.receipt, args.expected_actor, args.logs_reviewed, args.summary, args.close)
+            finalize(args.receipt, args.expected_actor, args.logs_reviewed, args.summary, args.close, args.root)
         elif args.action == "nominate":
-            nominate(args.repo, args.issue, args.sha, args.artifact, args.pr, args.expected_actor, args.output, args.policy_sha)
+            nominate(args.repo, args.issue, args.sha, args.artifact, args.pr, args.expected_actor, args.output,
+                     args.policy_sha, args.branch, args.root)
         elif args.action == "gate":
-            print(json.dumps(gate(args.repo, args.issue, args.sha, args.artifact, args.expected_actor)))
+            print(json.dumps(gate(args.repo, args.issue, args.sha, args.artifact, args.expected_actor, args.root)))
         elif args.action == "record":
-            record_runbook(args.repo, args.issue, args.sha, args.artifact, args.expected_actor, args.report, args.output)
+            record_runbook(args.repo, args.issue, args.sha, args.artifact, args.expected_actor, args.report, args.output,
+                           args.root)
         else:
             release(args.root, args.repo, args.issue, args.sha, args.artifact, args.expected_actor, args.output, args.resume)
     except (e.Failure, OSError, ValueError, KeyError) as error:

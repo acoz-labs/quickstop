@@ -66,7 +66,10 @@ failures; never hide one behind an older success.
 
 After merge, build the artifact once from a fixed commit with the real build (a
 source archive is no binary) and record its SHA-256. Revalidate if merge changed
-the tested bytes. Name every implementation PR:
+the tested bytes. Run the release commands in a full, unfiltered clone with the
+default branch fetched, or point `--root` at one: they read its history to
+check the repository never declared a git-built release. Name every
+implementation PR:
 
 ```sh
 bin/sdlc-release nominate --repo OWNER/REPO --issue ISSUE --sha FULL_SHA \
@@ -87,6 +90,64 @@ bin/sdlc-release promote --repo OWNER/REPO --issue ISSUE --sha FULL_SHA \
 bin/sdlc-release finalize --receipt /private/evidence/release-1/release.json \
   --expected-actor MAINTAINER --logs-reviewed --summary SUMMARY --close
 ```
+
+A candidate on a declared maintenance branch
+([Maintenance branches](sdlc.md#acceptance-and-release)) follows the same
+steps, run from a default-branch checkout's tools, with the branch named at
+nomination and `--root` at a clean checkout of the candidate whose clone has the
+default branch fetched too:
+
+```sh
+bin/sdlc-release nominate --branch 2.x --repo OWNER/REPO --issue ISSUE \
+  --sha FULL_SHA --artifact IMAGE@sha256:DIGEST --pr IMPLEMENTATION_PR \
+  --expected-actor MAINTAINER --output /private/evidence/candidate.json
+bin/sdlc-evidence run --root /path/to/2.x-checkout --repo OWNER/REPO \
+  --phase acceptance --artifact IMAGE@sha256:DIGEST \
+  --candidate /private/evidence/candidate.json \
+  --report /private/evidence/acceptance-report.json \
+  --output /private/evidence/acceptance-1
+bin/sdlc-release promote --root /path/to/2.x-checkout --repo OWNER/REPO \
+  --issue ISSUE --sha FULL_SHA --artifact IMAGE@sha256:DIGEST \
+  --expected-actor MAINTAINER --output /private/evidence/release-1
+```
+
+Gate, publish and finalize take no branch flag; they read it from the
+nomination. Tag the candidate commit in its line (for example `v2.6.1`) before
+`finalize`.
+
+### Git-built services
+
+A service declared `git_release` on its default branch
+([Git-built services](sdlc.md#acceptance-and-release)) follows the same steps
+with the full commit sha as its artifact; there's no image or
+`--artifact-file`. Acceptance and release reports name that sha as their
+`artifact`, and `previous_artifact` is the previously released commit's full
+sha (or the initial release):
+
+```sh
+bin/sdlc-release nominate --repo OWNER/REPO --issue ISSUE --sha FULL_SHA \
+  --artifact FULL_SHA --pr IMPLEMENTATION_PR \
+  --expected-actor MAINTAINER --output /private/evidence/candidate.json
+bin/sdlc-evidence run --repo OWNER/REPO --phase acceptance \
+  --artifact FULL_SHA --candidate /private/evidence/candidate.json \
+  --report /private/evidence/acceptance-report.json \
+  --output /private/evidence/acceptance-1
+```
+
+Publish and gate as above with `--artifact FULL_SHA`. Deploy the commit with
+the host, wait until it reports the deploy live, then `promote` or `record`:
+each reads the declared `/up` three times and refuses unless every
+`x-release-commit` is `FULL_SHA` itself. A scripted promotion that gets a
+deploy id from the host writes it to the file named by
+`RELEASE_DEPLOY_ID_FILE`; a runbook release puts it in the report as
+`deploy_id`. When the check fails, `promote --resume` or a rerun of `record`
+reads again. `finalize` publishes the check with the receipt.
+
+To retire the route, merge a reviewed PR whose single commit removes
+`git_release` and adds `"git_release_retired": {"issue": N}` to
+`.sdlc/config.json`; sha256 releases then pass again. If the declaration was
+removed some other way (a direct push), declare it again in one reviewed PR and
+retire it in another.
 
 Images go by digest. Files use `sha256:DIGEST` plus `--artifact-file PATH`,
 hashed before and after. Hooks get `RELEASE_SHA`, `RELEASE_ARTIFACT` and

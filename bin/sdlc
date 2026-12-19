@@ -6,11 +6,12 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
-VERSION = "2026.11.05.8"
+VERSION = "2026.11.05.12"
 MANIFEST = ".sdlc/managed.json"
 CONFIG = ".sdlc/config.json"
 MANAGED = [
@@ -29,6 +30,9 @@ STARTERS = ["CLAUDE.md", "REVIEW.md", ".claude/settings.json", "docs/repository.
 
 class Failure(Exception):
     pass
+
+class Lagging(Failure):
+    """The lag check completed and found a repository not at the latest version."""
 
 def evidence_module():
     loader = importlib.machinery.SourceFileLoader("sdlc_evidence", str(Path(__file__).resolve().with_name("sdlc-evidence")))
@@ -354,32 +358,112 @@ def audit(repo, before, after):
     if not actor or gh(f"repos/{repo}/collaborators/{actor}/permission")["permission"] not in {"write", "maintain", "admin"}:
         raise Failure("Push requires an authorized repository maintainer")
     for sha in pushed_commits(repo, before, after):
+        reviewed_commit(repo, sha)
+    print("Entire pushed range has documentation authority or independent code review")
+
+def reviewed_commit(repo, sha, base=None, documentation_exempt=True):
+    """Return the merged PR that independently reviewed sha (None for exempt documentation).
+
+    base, when given, is the branch that PR must have merged into."""
+    if documentation_exempt:
         names = changed_files(repo, sha)
         if not names or classify(names) == "documentation":
+            return None
+    prs = pages(f"repos/{repo}/commits/{sha}/pulls")
+    # A normal merge can associate its interior commits; each must belong to
+    # a merged PR. The final review is bound to that PR's complete head.
+    matching = [p for p in prs if p.get("merged_at") and p["base"]["repo"]["full_name"].lower() == repo.lower()
+                and (base is None or p["base"]["ref"] == base)]
+    if not matching:
+        raise Failure("Code commit has no merged PR association (retry if indexing is pending)")
+    for pr in matching:
+        try:
+            reviews = pages(f"repos/{repo}/pulls/{pr['number']}/reviews")
+            permissions = {r["user"]["login"].lower(): gh(f"repos/{repo}/collaborators/{r['user']['login']}/permission")["permission"] for r in reviews}
+            reviewers = approval(pr, reviews, permissions)
+            published_local_evidence(repo, pr, reviewers)
+            return pr
+        except Failure:
             continue
-        prs = pages(f"repos/{repo}/commits/{sha}/pulls")
-        # A normal merge can associate its interior commits; each must belong to
-        # a merged PR. The final review is bound to that PR's complete head.
-        matching = [p for p in prs if p.get("merged_at") and p["base"]["repo"]["full_name"].lower() == repo.lower()]
-        if not matching:
-            raise Failure("Code commit has no merged PR association (retry if indexing is pending)")
-        accepted = False
-        for pr in matching:
-            try:
-                reviews = pages(f"repos/{repo}/pulls/{pr['number']}/reviews")
-                permissions = {r["user"]["login"].lower(): gh(f"repos/{repo}/collaborators/{r['user']['login']}/permission")["permission"] for r in reviews}
-                reviewers = approval(pr, reviews, permissions)
-                published_local_evidence(repo, pr, reviewers)
-                accepted = True
-                break
-            except Failure:
-                continue
-        if not accepted:
-            raise Failure("Code commit lacks independent current-head maintainer review")
-    print("Entire pushed range has documentation authority or independent code review")
+    raise Failure("Code commit lacks independent current-head maintainer review")
 
 def inventory(org):
     return sorted(r["full_name"] for r in pages(f"orgs/{org}/repos?type=all") if not r["archived"])
+
+def repo_name(value):
+    # The name goes into a gh api path; accept only a plain OWNER/REPO.
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value) or any(p in {".", ".."} for p in value.split("/")):
+        raise Failure(f"Invalid repository name {value!r}; expected OWNER/REPO")
+    return value
+
+def parse_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(\.[0-9]+)*", value):
+        raise Failure("Version is not dot-separated integers")
+    return tuple(int(p) for p in value.split("."))
+
+def published_version(repo):
+    """The manifest version on repo's default branch; never a local copy."""
+    manifest = json.loads(run("gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/{MANIFEST}"))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("version"), str):
+        raise Failure("Manifest has no version")
+    return manifest["version"]
+
+def latest_version(template):
+    try:
+        version = published_version(repo_name(template))
+        parse_version(version)
+    except (Failure, ValueError) as e:
+        raise Failure(f"Cannot read the latest template version from {template} ({e}); lag is unknown, not current")
+    return version
+
+def lag(repos, latest):
+    target = parse_version(latest)
+    report = {"latest": latest, "repositories": {}, "behind": [], "ahead": [], "unreadable": []}
+    for repo in repos:
+        try:
+            version = published_version(repo)
+            found = parse_version(version)
+            if len(found) != len(target):
+                raise Failure("Version has a different number of parts from the latest")
+        except (Failure, ValueError) as e:
+            report["repositories"][repo] = {"state": "unreadable", "reason": str(e)}
+            report["unreadable"].append(repo)
+            continue
+        state = "current" if found == target else "behind" if found < target else "ahead"
+        report["repositories"][repo] = {"version": version, "state": state}
+        if state != "current":
+            report[state].append(repo)
+    return report
+
+def lag_problems(report):
+    return "; ".join(f"{state}: {', '.join(report[state])}" for state in ("unreadable", "behind", "ahead") if report[state])
+
+def behind(org, template=None, latest=None):
+    latest = latest_version(template) if template is not None else latest
+    parse_version(latest)
+    report = lag(inventory(org), latest)
+    print(json.dumps(report))
+    if report["unreadable"]:
+        raise Failure("Lag check incomplete, not current: " + lag_problems(report))
+    if report["behind"] or report["ahead"]:
+        raise Lagging(f"Not at template version {latest}: " + lag_problems(report))
+
+def check_source(source, version):
+    """Refuse to verify a cascade whose source isn't the template's latest version."""
+    url = run("git", "remote", "get-url", "origin", cwd=source).strip()
+    for prefix in ("https://github.com/", "git@github.com:"):
+        if url.startswith(prefix):
+            template = url[len(prefix):].removesuffix(".git")
+            break
+    else:
+        raise Failure("Cascade source origin is not a GitHub repository")
+    latest = latest_version(template)
+    if parse_version(version) < parse_version(latest):
+        raise Failure(f"Cascade source is {version}, but the template's default branch is {latest}; "
+                      f"cascade {latest} from a fresh clone of the merged template")
+    if parse_version(version) != parse_version(latest):
+        raise Failure(f"Cascade source is {version}, which the template's default branch ({latest}) has not merged; "
+                      "verify only a merged version")
 
 def cascade(source, workspace, org, adopt=False, verify=False):
     source, workspace = source.resolve(), workspace.resolve()
@@ -389,6 +473,8 @@ def cascade(source, workspace, org, adopt=False, verify=False):
     source_sha = run("git", "rev-parse", "HEAD", cwd=source).strip()
     if run("git", "status", "--porcelain", cwd=source).strip():
         raise Failure("Cascade source must be a clean reviewed commit")
+    if verify:
+        check_source(source, expected["version"])
     targets = inventory(org)
     workspace.mkdir(parents=True, exist_ok=True)
     receipt_path = workspace / "cascade-receipt.json"
@@ -452,11 +538,22 @@ def cascade(source, workspace, org, adopt=False, verify=False):
             failures.append(repo);save()
     current=inventory(org)
     receipt["inventory_stable"]=current==targets
-    receipt["complete"]=bool(verify and not failures and current==targets)
+    problems=""
+    if verify:
+        # Read every active repository's default branch through the API, as
+        # bin/sdlc behind does, independently of the workspace clones.
+        report=lag(current,expected["version"])
+        receipt["lag"]={state:report[state] for state in ("behind","ahead","unreadable")}
+        problems=lag_problems(report)
+    else:
+        receipt.pop("lag",None)
+    receipt["complete"]=bool(verify and not failures and current==targets and not problems)
     save()
     print(json.dumps(receipt))
     if failures or current!=targets:
         raise Failure("Cascade incomplete; resolve all targets/inventory changes in this operation")
+    if problems:
+        raise Failure(f"Cascade incomplete, not at target version {expected['version']}: {problems}")
 
 def verify_approval(repo, number):
     pr=gh(f"repos/{repo}/pulls/{number}")
@@ -477,6 +574,8 @@ def main():
     a=s.add_parser("apply");a.add_argument("--source",type=Path,required=True);a.add_argument("--target",type=Path,required=True);a.add_argument("--adopt",action="store_true")
     a=s.add_parser("classify");a.add_argument("paths",nargs="+")
     a=s.add_parser("inventory");a.add_argument("--org",required=True)
+    a=s.add_parser("behind");a.add_argument("--org",required=True)
+    g=a.add_mutually_exclusive_group(required=True);g.add_argument("--template",help="OWNER/REPO whose default branch holds the latest version");g.add_argument("--latest",help="the latest version, given directly")
     a=s.add_parser("cascade");a.add_argument("--source",type=Path,required=True);a.add_argument("--workspace",type=Path,required=True);a.add_argument("--org",required=True);a.add_argument("--adopt",action="store_true");a.add_argument("--verify",action="store_true")
     a=s.add_parser("audit");a.add_argument("--repo",required=True);a.add_argument("--before",required=True);a.add_argument("--sha",required=True)
     a=s.add_parser("verify-approval");a.add_argument("--repo",required=True);a.add_argument("--pr",required=True,type=int)
@@ -489,6 +588,7 @@ def main():
         elif args.command=="classify":print(classify(args.paths))
         elif args.command=="inventory":
             print(json.dumps(inventory(args.org)))
+        elif args.command=="behind":behind(args.org,args.template,args.latest)
         elif args.command=="cascade":cascade(args.source,args.workspace,args.org,args.adopt,args.verify)
         elif args.command=="audit":audit(args.repo,args.before,args.sha)
         elif args.command=="verify-approval":verify_approval(args.repo,args.pr)
@@ -496,6 +596,8 @@ def main():
             config=json.loads(path(args.root,CONFIG).read_text())
             validate_config(config)
             review(args.repo,args.pr,config.get("required_checks",[]),args.expected_actor,config=config)
+    except Lagging as e:
+        print(f"sdlc: {e}",file=sys.stderr);return 3
     except (Failure, OSError, ValueError, KeyError) as e:
         print(f"sdlc: {e}",file=sys.stderr);return 1
     return 0
