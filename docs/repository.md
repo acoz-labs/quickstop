@@ -40,6 +40,11 @@ bin/check-marketplace --base origin/main
 bin/sdlc check
 ```
 
+The deployment doc is [`docs/delivery.md`](delivery.md) (the `delivery_runbook`
+in `.sdlc/config.json`): candidate and acceptance, publication and
+verification, and recovery for a plugin release. There is no
+`docs/deployment.md`.
+
 `bin/ci` and `bin/check-marketplace` find the pinned version themselves: they try
 `python3.11`, `python3` and `python` in every PATH directory, then `mise where
 python@3.11.15`, so another `python3` earlier on PATH does not matter. If none
