@@ -2,9 +2,11 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,19 @@ def load(name, filename):
 
 m = load('publication_marketplace', 'check-marketplace')
 r = load('publication_release', 'marketplace-release')
+
+# Runs the real gate command line, replacing only the GitHub-backed check with one that records its inputs.
+GATE = """#!{python}
+import importlib.machinery, importlib.util, json, pathlib, sys
+loader = importlib.machinery.SourceFileLoader('gate', {script!r})
+gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(gate)
+def record(repo, issue, sha, artifact, actor, root):
+    pathlib.Path({log!r}).write_text(json.dumps([repo, issue, sha, artifact, actor, str(root.resolve())]))
+    return {{'candidate': {{'sha': sha, 'artifact': artifact}}, 'acceptance': {acceptance!r}}}
+gate.gate = record
+sys.exit(gate.main())
+"""
 
 
 class ReleaseTests(unittest.TestCase):
@@ -238,3 +253,30 @@ class ReleaseTests(unittest.TestCase):
             r.promote(self.root, 'sample', 'claude-code', self.sha, 7, 'sha256:' + 'a' * 64, 'fixture-maintainer')
             self.assertEqual((self.root / 'releases.json').read_bytes(), before)
         self.assertEqual(json.loads(before)['releases'][0]['commit'], self.sha)
+
+    def test_promotion_from_another_directory_gates_this_clone(self):
+        source, root = Path(__file__).resolve().parents[1] / 'bin', self.root.resolve()
+        (root / 'bin').mkdir()
+        for name in ('marketplace-release', 'check-marketplace'):
+            shutil.copy(source / name, root / 'bin' / name)
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        cwd = Path(elsewhere.name).resolve()
+        log, artifact = cwd / 'gate.json', 'sha256:' + 'a' * 64
+        gate = root / 'bin/sdlc-release'
+        gate.write_text(GATE.format(python=sys.executable, script=str(source / 'sdlc-release'), log=str(log),
+                                    acceptance=self.record['provenance']['acceptance']))
+        gate.chmod(0o755)
+        # The relative case runs this repository's script, so only its --root names the fixture clone.
+        for label, scripts, option in (('default', root / 'bin', []), ('relative', source, ['--root', os.path.relpath(root, cwd)])):
+            with self.subTest(root=label):
+                log.unlink(missing_ok=True)
+                self.write('releases.json', {'schema': 1, 'releases': []})
+                result = subprocess.run([sys.executable, str(scripts / 'marketplace-release'), *option, 'promote',
+                                         '--name', 'sample', '--harness', 'claude-code', '--commit', self.sha, '--issue', '7',
+                                         '--artifact', artifact, '--expected-actor', 'fixture-maintainer'],
+                                        cwd=cwd, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(log.read_text()),
+                                 ['acoz-labs/quickstop', 7, self.sha, artifact, 'fixture-maintainer', str(root)])
+                self.assertEqual(json.loads((root / 'releases.json').read_text())['releases'], [self.record])
