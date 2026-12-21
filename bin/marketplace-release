@@ -17,7 +17,7 @@ loader.exec_module(m)
 def promote(root, name, harness, commit, issue, artifact, actor):
     # This is the existing independently authenticated acceptance gate, not an
     # assertion supplied in a local JSON file. Publication still uses code review.
-    result = subprocess.run([str(root / 'bin/sdlc-release'), 'gate', '--repo', 'acoz-labs/quickstop', '--issue', str(issue), '--sha', commit, '--artifact', artifact, '--expected-actor', actor], capture_output=True, text=True)
+    result = subprocess.run([str(root / 'bin/sdlc-release'), 'gate', '--root', str(root), '--repo', 'acoz-labs/quickstop', '--issue', str(issue), '--sha', commit, '--artifact', artifact, '--expected-actor', actor], capture_output=True, text=True)
     m.require(result.returncode == 0, 'independent release gate rejected promotion: ' + result.stderr.strip())
     evidence = json.loads(result.stdout)
     m.require(evidence['candidate']['sha'] == commit and evidence['candidate']['artifact'] == artifact, 'gate candidate mismatch')
