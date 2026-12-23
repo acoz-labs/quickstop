@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.11.05.12",
+  "version": "2026.11.05.13",
   "files": {
     "AGENTS.md": {
       "sha256": "14d12ae00464f802452ec617ea5b1f7fcca5722be73f4f2459ab461378f953b8",
@@ -11,7 +11,7 @@
       "mode": "644"
     },
     "SDLC_VERSION": {
-      "sha256": "5b3b6c7430910e851bfdf79ce27800d0e035464cc77e7ac558d11c4e03660496",
+      "sha256": "a80950f1bf004205e4a2f398b1a279ca630c7c0baa0fbd3d15491704e73c5ec3",
       "mode": "644"
     },
     ".github/ISSUE_TEMPLATE/feature.yml": {
@@ -19,7 +19,7 @@
       "mode": "644"
     },
     "bin/sdlc": {
-      "sha256": "a5033b04edbc4ae5be5ce9232d0261818948dd74f21df52213b5e2460baa429f",
+      "sha256": "367c17a9965ffd19e47e50865ae78aa51fe761ee49847ef56a266a1120216fa9",
       "mode": "755"
     },
     "bin/sdlc-evidence": {
@@ -55,11 +55,11 @@
       "mode": "644"
     },
     "docs/operations/sdlc.md": {
-      "sha256": "9b264901880d0b8cc5701fb096a71b9a338b6648a6e8332d983d8d996291512d",
+      "sha256": "027a9cffcf34d2afd6aa9f781fb92bf3fcc8b97275d6c5eb1146a9d917cf46fe",
       "mode": "644"
     },
     "docs/operations/repo-standard.md": {
-      "sha256": "a370bbb6b071d155523858bd0bf35383173a2ad8c972765a7e95c8f1e462ce09",
+      "sha256": "488b4873cda43d3c1664770836851d049999d00209f6859973159159ef9011fc",
       "mode": "644"
     },
     "docs/operations/local-verification.md": {

@@ -66,9 +66,27 @@ A departure from the plan updates `plan.md` in the same PR.
 - **High**: wrong behaviour, data loss, a security hole, or an acceptance
   criterion not met. Blocks merge.
 - **Medium**: a real defect or gap with a workaround or a narrow trigger, or
-  missing proof for a claim. Fixed in this PR unless the reviewer agrees to
-  a follow-up issue.
+  missing required proof. Fixed in this PR unless the reviewer agrees to a
+  follow-up issue.
 - **Low**: worth fixing, harmless if not. Doesn't block.
+
+High and medium findings block, so each one is material and shown:
+
+- Material: a realistic way it fails (who does what, what goes wrong); a
+  requirement not met (an acceptance criterion, `plan.md`, a repository rule
+  or one of the passes above); or required proof that's missing. Name which.
+  Anything else is low.
+- Shown: cite the command or test and its output, or the steps. Where
+  running it isn't safe or possible, give the exact input and code path that
+  reach the failure. A finding that can't be shown is dropped, not posted as
+  a low or a question. Suspected security, data loss or a race goes under
+  what wasn't covered, with what was tried, and doesn't block.
+- What a `bin/sdlc-evidence` receipt settles (which checks ran, on which
+  head, their exit codes and log hashes) isn't re-audited by hand. Reading
+  the logs for skipped or empty tests is still the reviewer's job.
+
+This narrows what blocks, not what is looked for: a hard-to-trigger defect
+still blocks once its path is shown.
 
 Report at most 5 lows per review and give the rest as a count.
 
