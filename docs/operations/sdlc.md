@@ -1,6 +1,6 @@
 # Software delivery
 
-Standard version: `2026.11.05.12`.
+Standard version: `2026.11.05.13`.
 
 Issues, the Project board and in-repo docs coordinate work; chat and local notes
 do not replace them.
