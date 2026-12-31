@@ -76,6 +76,8 @@ class PublishTests(World):
             'a short commit': (None, ('publish', '--worker', PRODUCTION, '--commit', head[:10], *first), 'full SHA'),
             'an unreadable --release': (None, self.publishing(*first, '--release', 'alpha'), 'PLUGIN-vX.Y.Z'),
             'an unreadable --not-advertised': (None, self.publishing(*first, '--not-advertised', 'site-2027-01'), 'PLUGIN-vX.Y.Z'),
+            'an empty --release': (None, self.publishing(*first, '--release', ''), 'empty value'),
+            'an empty --release=': (None, self.publishing(*first, '--release='), 'empty value'),
             'an unknown option': (None, self.publishing(*first, '--force'), '--force'),
             'a changed file': (files('README.md'), self.publishing(*first), 'clean'),
             'no token': (lambda: self.program.credential.pop('CLOUDFLARE_API_TOKEN'), self.publishing(*first), "CLOUDFLARE_API_TOKEN isn't set"),
@@ -102,6 +104,14 @@ class PublishTests(World):
             self.fails(*self.publishing(*first), words=('ignored', path))
             (self.repo.root / path).unlink()
         self.assertEqual(self.cloud.changes, [])
+
+    def test_every_command_that_compares_needs_a_clean_checkout(self):
+        self.first_publish()
+        before = len(self.cloud.changes)
+        self.repo.write('README.md', 'changed')
+        for args in (('verify',), ('preview', '--worker', PREVIEW), ('rollback', '--worker', PRODUCTION, '--version', self.cloud.actives[PRODUCTION])):
+            self.fails(*args, words='clean')
+        self.assertEqual(len(self.cloud.changes), before)
 
     def test_receipts_are_new_files_outside_the_checkout(self):
         with self.assertRaisesRegex(program.Usage, '--receipt is required'):
@@ -166,6 +176,9 @@ class ReleaseMatchTests(World):
                 self.fails(*self.publishing(), words=words)
         self.assertEqual(len(self.cloud.changes), before)
         self.github, self.github_status = [dict(one) for one in kept], 200
+        with self.assertRaisesRegex(releases.Mismatch, 'alpha 1.10.0'):  # Numbers, not text.
+            releases.compare({'alpha': '1.9.0'}, {('alpha', '1.9.0'), ('alpha', '1.10.0')})
+        releases.compare({'alpha': '1.10.0'}, {('alpha', '1.9.0'), ('alpha', '1.10.0')})
         self.publish_on_github('alpha-v0.9.0')
         self.publish_on_github('site-2027-01', draft=True)
         self.publish_on_github('alpha-v2.0.0-rc1', prerelease=True)
@@ -394,7 +407,29 @@ class NewAddressTests(World):
         self.instead('/', lambda page: b'another page')
         self.fails(*self.publishing(), words="isn't this build after 100 s")
         ready[0], self.cloud.on_serve = False, serve
-        self.fails(*self.publishing(), words=('take it down', 'detach-domain'))
+        self.fails(*self.publishing(), words=('take it down', 'detach-domain', 'after 400 s'))
+
+    def test_a_working_address_that_goes_silent_gets_the_usual_wait(self):
+        self.first_publish()
+        self.reword()
+
+        def silent():
+            def cut(*request):
+                raise Cut
+            self.cloud.on_serve = cut
+        self.cloud.on_done = silent
+        self.fails(*self.publishing(), words='after 100 s')
+
+    def test_a_new_address_is_not_asked_for_at_once(self):
+        """Public DNS remembers a missing name too."""
+        self.first_asked = []
+
+        def lookup(name):
+            self.first_asked.append(self.clock)
+            return ['127.0.0.1']
+        self.program.lookup = lookup
+        self.first_publish()
+        self.assertGreaterEqual(self.first_asked[0], 60)
 
     def test_this_computer_is_not_asked_before_public_dns_has_the_name(self):
         asked = []
@@ -462,19 +497,23 @@ class StopTests(World):
         receipt, _ = self.fails(*self.publishing(), words=('may be deployed', way))
         self.assertEqual(receipt['deployed'], 'unknown')
 
-    def test_a_refusal_after_the_version_took_over(self):
-        self.first_publish()
+    def test_an_error_answer_to_the_deploy(self):
+        """With and without the version taking over."""
+        first = self.first_publish()
         self.reword()
         call = Cloudflare.call
-
-        def refused(client, what, method, path, *args, **kwargs):
-            result = call(client, what, method, path, *args, **kwargs)
-            if (method, path) == ('POST', f'scripts/{PRODUCTION}/deployments'):
-                raise Refused(what, 409, [1], 'conflict')
-            return result
-        with unittest.mock.patch.object(Cloudflare, 'call', refused):
-            receipt, _ = self.fails(*self.publishing(), words='is deployed')
-        self.assertEqual((receipt['deployed'], self.cloud.actives[PRODUCTION]), ('yes', receipt['version']))
+        for status, applied, deployed in ((409, True, 'yes'), (409, False, 'no'), (502, True, 'yes'), (502, False, 'unknown')):
+            def refused(client, what, method, path, *args, **kwargs):
+                if (method, path) != ('POST', f'scripts/{PRODUCTION}/deployments'):
+                    return call(client, what, method, path, *args, **kwargs)
+                if applied:
+                    call(client, what, method, path, *args, **kwargs)
+                raise Refused(what, status, [1], 'an error')
+            with self.subTest(status=status, applied=applied):
+                self.cloud.actives[PRODUCTION] = first['version']
+                with unittest.mock.patch.object(Cloudflare, 'call', refused):
+                    receipt, _ = self.fails(*self.publishing(), words=f'HTTP {status}')
+                self.assertEqual((receipt['deployed'], self.cloud.actives[PRODUCTION] == receipt['version']), (deployed, applied))
 
     def test_a_stop_while_the_receipt_is_written_keeps_the_last_one(self):
         replace = program.os.replace
@@ -565,6 +604,8 @@ class RollbackTests(World):
 
     def test_detach_domain(self):
         self.first_publish()
+        with unittest.mock.patch.object(Cloudflare, 'detach', lambda *args: None):
+            self.fails('detach-domain', '--worker', PRODUCTION, '--domain', DOMAIN, words='still lists')
         before = len(self.cloud.changes)
         for worker, domain in (('acoz-dev', DOMAIN), ('other', DOMAIN), (PREVIEW, DOMAIN), (PRODUCTION, 'acoz.dev'), (PRODUCTION, f'www.{DOMAIN}'), (PRODUCTION, '')):
             self.fails('detach-domain', '--worker', worker, '--domain', domain, words='refusing')
@@ -599,10 +640,17 @@ class TargetTests(unittest.TestCase):
             self.assertEqual(held['files'], {path: (data, build.content_type(path)) for path, data in files.items()})
             self.assertEqual('modules' in held['body'], worker == PREVIEW)
             self.assertNotIn('main_module', held['body'])
+            self.assertEqual(held['body']['assets']['config']['not_found_handling'], '404-page')
             self.assertEqual(self.cloud.workers[worker]['subdomain'], {'enabled': worker == PREVIEW, 'previews_enabled': False})
         self.cloud.workers[PRODUCTION]['subdomain']['enabled'] = True
         with self.assertRaisesRegex(Problem, "aren't the planned ones"):
             self.client(PRODUCTION).ensure_worker()
+        self.cloud.workers[PRODUCTION] = {**self.cloud.workers[PRODUCTION], 'name': 'acoz-dev', 'subdomain': {'enabled': False, 'previews_enabled': False}}
+        with self.assertRaisesRegex(Problem, "aren't the planned ones"):
+            self.client(PRODUCTION).ensure_worker()
+        split = {'deployments': [{'versions': [{'version_id': 'a', 'percentage': 50}, {'version_id': 'b', 'percentage': 50}]}]}
+        with unittest.mock.patch.object(Cloudflare, 'call', lambda *args: split), self.assertRaisesRegex(Problem, 'split'):
+            self.client(PRODUCTION).active()
 
     def test_the_preview_address(self):
         self.assertEqual(self.client(PREVIEW).preview_address(), f'https://{PREVIEW}.example.workers.dev')

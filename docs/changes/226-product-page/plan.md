@@ -145,7 +145,8 @@ and not finished, and the receipt names the `--release` one.
    text on this zone. And each HTML answer (the page, the 404 page and every repeat) may hold Cloudflare's analytics script, at most once,
    in its known form and place. Today's page has it too. On the preview, outside the zone, no script is allowed.
 2. **It stays so.** Ten good rounds in a row, spanning 90 seconds, each asking for the page 20 more times on new connections. Cloudflare
-   can serve the version before for about a minute after a deploy. The wait ends after 5 minutes.
+   can serve the version before for about a minute after a deploy. The wait ends after 5 minutes, or 30 if
+   the address gave no answer before the publish, as while its certificate is pending.
 3. **It is up to date:** the match with GitHub, above, and the release named with `--release`, if any.
 4. **The rest:** status codes, content types, the redirect from `http`, and `noindex` on the preview, with no such header at all in production.
 
