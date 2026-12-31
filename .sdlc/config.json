@@ -16,7 +16,8 @@
   "release_criteria": [
     "published-byte-identity",
     "marketplace-installation",
-    "recovery-recorded"
+    "recovery-recorded",
+    "product-page-live"
   ],
   "delivery_runbook": "docs/delivery.md"
 }

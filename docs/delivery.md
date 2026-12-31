@@ -74,6 +74,9 @@ refused; rebase the commit out of the branch instead. It needs a full-history cl
 replace refs. Every publication-pointer PR,
 including manual recovery edits, needs independent review against actual release
 evidence. Never introduce another legacy-provenance entry to bypass acceptance.
+The pointer PR also carries the plugin's new or changed
+[copy and shelf art](plugin-development.md#the-plugins-place-on-the-page); `bin/ci` fails for a
+new plugin without them.
 
 The initial Claudit pin preserves its previously advertised 3.0.0 bytes and
 availability. It is migration evidence, not retrospective product acceptance.
@@ -98,6 +101,29 @@ consumer environment; record:
   smoke scenarios.
 - `recovery-recorded`: previous source/version and recovery steps are retained and
   verified; an initial release is stated explicitly when no predecessor exists.
+- `product-page-live`: <https://quickstop.acoz.dev> shows this release, as below.
+
+### The product page
+
+GitHub releases in this repository are for plugins only, each tagged `PLUGIN-vX.Y.Z`. The page's
+commands compare them with `releases.json`, and stop at any other tag.
+
+After the pointer PR merges, publish the page from `main`'s tip with
+`bin/product-page publish … --release PLUGIN-vX.Y.Z`
+([how](product-page.md#publish)). The evidence for `product-page-live` is that run's receipt:
+`state` is `done`, `release` names this release, and `shows` lists its version. A receipt that
+names no release, or lists this one as not shown, doesn't count. A release isn't
+finished until the live page shows it.
+
+If the publish fails, the published plugin stands and its release stays open. If it deployed and
+then failed its check, run the same publish again: it uploads nothing new, verifies, and writes
+the receipt. If `main` has moved since, publish from the new tip with the same `--release`.
+
+Until the first publish is verified, `product-page-live` is met on the Quickstop page at acoz.dev, updated
+through that site's repository. [#226](https://github.com/acoz-labs/quickstop/issues/226) says which applies: open means
+acoz.dev, closed means this page.
+
+### Recording the release
 
 `bin/marketplace-release promote` prepares verified pointers; remote publication
 still follows the reviewed runbook above. Once actual publication and verification succeed, use `bin/sdlc-release record` and `finalize`
@@ -112,7 +138,9 @@ accepted marketplace reference with a reviewed change; never rewrite a release
 or reuse its version for different bytes. Verify a clean install and document
 consumer update/reinstall instructions, since cached installations are not changed
 by a repository rollback. A fix to published plugin bytes uses a new version and
-repeats acceptance. Repository-only regressions use an independently reviewed
+repeats acceptance. After pointing `releases.json` back at an earlier version, publish the page
+again, naming the withdrawn release with `--not-advertised`
+([page failures and rollback](product-page.md#when-a-command-fails)). Repository-only regressions use an independently reviewed
 revert followed by `bin/ci` and current-head evidence.
 
 ## Read-and-adapt workflows
@@ -126,11 +154,3 @@ evidence and limitations. Do not run plugin installation gates or create a
 plugin release/version to publish a guide. Mixed changes still require every
 affected plugin's existing artifact procedure. Consumer adaptations are never
 modified automatically; corrections use reviewed updates or reverts.
-
-Advertised workflows also have copyable storefront receipts. Follow the
-[receipt publication and update steps](workflows.md#storefront-receipts-and-updates)
-when releasing or revising a workflow. If a change affects its starter prompt,
-listing or receipt instructions, delivery includes refreshing the site's reviewed
-snapshot, deploying it through the site's service procedure, and verifying the
-live displayed/copied prompt. Guide-only changes with no receipt impact can still
-complete at verified repository publication; record that determination explicitly.

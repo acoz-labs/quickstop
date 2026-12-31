@@ -161,7 +161,8 @@ Every request names this tool in its `User-Agent`, because Cloudflare refuses Py
 
 #### Reruns, stops and the credential
 
-- **A rerun with nothing new** uploads nothing, verifies and exits 0.
+- **A rerun with nothing new** uploads nothing, verifies, writes a receipt and exits 0. `verify` writes none, so after a publish that deployed and then failed its
+  check, the same publish is run again. If `main` has moved, it is run from the new tip with the same `--release`.
 - **A run that is stopped,** or loses Cloudflare's answer, reads the active version again. Its receipt says whether the new
   version took over: yes, no or unknown.
 - **Nothing outlives it.** The program replaces its own process when it switches to the pinned Python, so no wrapper is left. Its only child
