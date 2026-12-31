@@ -45,6 +45,10 @@ in `.sdlc/config.json`): candidate and acceptance, publication and
 verification, and recovery for a plugin release. There is no
 `docs/deployment.md`.
 
+The page at <https://quickstop.acoz.dev> is built and published here with `bin/product-page`,
+as the last step of a plugin release ([the Quickstop page](product-page.md)). Its commands that
+change Cloudflare read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment.
+
 `bin/ci` and `bin/check-marketplace` find the pinned version themselves: they try
 `python3.11`, `python3` and `python` in every PATH directory, then `mise where
 python@3.11.15`, so another `python3` earlier on PATH does not matter. If none
@@ -165,7 +169,7 @@ review or acceptance evidence.
   mid-run.
 - A plugin release takes two PRs: the plugin PR (package and version bump),
   then, after acceptance and the release tag, the pointer PR (`releases.json`,
-  regenerated indexes). `catalog.json` description changes, including the
+  regenerated indexes, and the plugin's page copy and art). `catalog.json` description changes, including the
   marketplace description, go in the pointer PR, never the plugin PR: promote
   regenerates the indexes from the head's catalog.
 - The implementer's pre-push hook refuses tag pushes, archive tags included;
@@ -262,6 +266,11 @@ review or acceptance evidence.
   Claude Code with the retired phrasing that issue 214's acceptance grep checks
   for (its plan's wording rule lists it); say "features only Claude Code
   supports" instead.
+- Don't look up a new address before public DNS has it: macOS remembers "no such name" for up to
+  30 minutes. `bin/product-page` asks public DNS first.
+- Cloudflare adds an analytics script to some of this zone's HTML answers and its own rules to
+  `robots.txt`, serves old answers for about a minute after a deploy, and refuses Python's
+  default `User-Agent`. `site/product_page/live.py` allows for the first three.
 - `bin/sdlc audit` right after a merge can fail until GitHub links the
   commit to its PR. Retry after a minute.
 - Known limitation: the `writing-audit` frontmatter blocks only plain command
@@ -276,6 +285,9 @@ review or acceptance evidence.
 - `skills-check.json`: the skills-ref pins and the plugins exempt from the skills checks.
 - `.claude-plugin/marketplace.json`: generated native marketplace index.
 - `docs/catalog.md`: generated version table.
+- `site/`: the product page. `storefront.json` holds its copy, `page/` its templates, styles and art,
+  `product_page/` the program behind `bin/product-page`, and `browser/` the browser checks, which
+  `bin/ci` doesn't run.
 - `bin/`, `tests/`: portable delivery tools and real marketplace regressions.
 - `evals/`: model-run eval suites outside plugin bytes. Claudit's suite and runner were removed
   when Claudit was retired in 4.4.0. `bin/writing-for-humans-eval` runs the Writing for Humans

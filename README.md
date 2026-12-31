@@ -11,7 +11,7 @@ Quickstop brings together two kinds of open-source tools from
 | **Plugins** | Installable capabilities and skills for your agent. | [Browse plugins](docs/catalog.md) |
 | **Workflows** | Practical guides you and your agent can adapt to your project. | [Read and adapt](workflows/README.md) |
 
-Visit the [Quickstop storefront](https://acoz.dev/projects/quickstop/) for a look around.
+Visit the [Quickstop storefront](https://quickstop.acoz.dev) for a look around.
 
 ## Plugins
 
@@ -64,6 +64,7 @@ reading a guide alone does not configure anything.
 - [Plugin development and review](docs/plugin-development.md)
 - [Workflow authoring and review](docs/workflows.md)
 - [Publication and recovery](docs/delivery.md)
+- [The Quickstop page](docs/product-page.md)
 - [Project board](https://github.com/orgs/acoz-labs/projects/40)
 
 `catalog.json` and `releases.json` govern installable plugins. Native manifests own

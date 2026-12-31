@@ -46,6 +46,29 @@ synchronized version bumps. Repository-only maintenance does not
 require a Claudit version bump. Use [artifact delivery](delivery.md) for actual
 plugin publication; do not infer a release from an implementation PR alone.
 
+## The plugin's place on the page
+
+Every plugin in `releases.json` has a card on [the Quickstop page](https://quickstop.acoz.dev), and `bin/ci` fails
+for one without copy. Its version, commit, retired state and "What's inside" come from the release itself, so never type a
+version. In the pointer PR, which is what makes a release public, add:
+
+- **Copy,** under the plugin's name in `site/storefront.json`: a title, a description, a note, and the next free stock number.
+  Optional: `exclusive` for a plugin built for one agent tool, `inside`, `output_style` and `further_reading`, where
+  `{"release": true}` links to the current release.
+- **Shelf art,** as `site/page/art/PLUGIN.svg`. Make it themed, whimsical and original, like something a corner shop would stock.
+  Never use a real brand's mascot, logo or packaging. Its markup goes into the page, so give every `id` in it a name of its own.
+  Writing for Humans and Claudit share the older package art; no later plugin may.
+
+The build decides the rest:
+
+- The highest stock number comes first and gets the NEW tag; stock numbers are never reused.
+- A retired plugin, one with the `retired` keyword in its released manifest, moves to the end, loses its install receipt and gets the large "Out of stock" stamp.
+- A skill shows only its description's first sentence, so make that one stand on its own.
+- Frontmatter the build can't read for certain is refused. `bin/ci` reads the candidate's too, before a release fixes it. Quote a description that
+  holds `: ` or ` #`.
+
+Look at the result with `bin/product-page build --output DIR`, or on [the preview](product-page.md#commands).
+
 ## Plugin review checklist
 
 Apply these checks to the assigned change; record findings by severity with
