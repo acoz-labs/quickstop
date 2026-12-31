@@ -1,6 +1,7 @@
 import re
 import subprocess
 import unittest
+import unittest.mock
 
 from product_page_fixture import REPO, Case, SKILL, build
 from product_page import ADDRESS, Problem, frontmatter
@@ -156,6 +157,19 @@ class ConventionTests(Case):
         self.repo.save()
         self.refuses('gamma 1.0.0', 'no copy')
 
+    def test_art_of_its_own_or_the_package_art_but_not_both(self):
+        art, package = self.repo.root / 'site/page/art/alpha.svg', {'mark': 'A', 'caption': 'A'}
+        self.repo.copy['plugins']['alpha']['package'] = package
+        self.repo.save()
+        self.refuses('alpha needs shelf art of its own')
+        with unittest.mock.patch.object(build, 'PACKAGED', ('alpha',)):
+            self.refuses('alpha keeps its package art')
+            art.unlink()
+            self.assertEqual(self.order(self.build()), ['alpha', 'beta'])
+            del self.repo.copy['plugins']['alpha']['package']
+            self.repo.save()
+            self.refuses('alpha keeps its package art')
+
     def test_bad_copy_is_refused(self):
         inside = {'intro': 'In.', 'notes': {}, 'proof': 'Proof.'}
         for change, words in (
@@ -176,6 +190,10 @@ class ConventionTests(Case):
     def test_ids_in_art_must_be_its_own(self):
         self.repo.write('site/page/art/alpha.svg', '<svg id="shelf"></svg>')
         self.refuses('ids twice: shelf')
+
+    def test_a_link_to_a_missing_id_is_refused(self):
+        self.repo.write('site/page/art/alpha.svg', '<svg><a href="#nowhere"></a></svg>')
+        self.refuses('missing ids: nowhere')
 
     def test_a_lock_the_marketplace_check_refuses_builds_nothing(self):
         self.repo.records['alpha']['sha256'] = 'a' * 64
