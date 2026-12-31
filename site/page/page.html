@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f3f0e5">
+    <title>${title}</title>
+    <meta name="description" content="${description}">
+    <link rel="canonical" href="${address}/">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="${address}/">
+    <meta property="og:title" content="${title}">
+    <meta property="og:description" content="${description}">
+    <meta property="og:image" content="${address}/quickstop/social.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="${social_alt}">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="${title}">
+    <meta name="twitter:description" content="${description}">
+    <meta name="twitter:image" content="${address}/quickstop/social.png">
+    <meta name="twitter:image:alt" content="${social_alt}">
+    <link rel="stylesheet" href="/quickstop.css">
+  </head>
+  <body>
+    <a href="#main" class="skip">Skip to content</a>
+    <nav class="nav frame" aria-label="Main navigation">
+      <a class="brand" href="https://acoz.dev/">acoz<span>.</span>dev</a>
+      <div>
+        <a href="https://acoz.dev/open-source/">Open source</a><a href="${repository}">GitHub ↗</a>
+      </div>
+    </nav>
+    <main id="main">
+      <header class="store frame">
+        <div class="store-top">
+          <span>ACOZ LABS / INDEPENDENTLY BUILT</span><span>AGENT ESSENTIALS &amp; OTHER GOOD STUFF</span>
+        </div>
+        <div class="store-sign">
+          <h1 aria-label="Quickstop">
+            <span class="quick-word" aria-hidden="true">QUICK</span><span class="stop-mark" aria-hidden="true"><span>STOP</span></span>
+          </h1><div class="sign-rule">
+            <span>PLUGINS</span><span>SKILLS</span><span>OPEN SOURCE</span>
+          </div>
+        </div>
+        <div class="awning" aria-hidden="true"></div>
+        <div class="storefront">
+          <div class="window-copy">
+            <p class="eyebrow">A little convenience store for your agents.</p>
+            <h2>Useful tools.<br><em>Open late.</em></h2>
+            <p class="intro">
+              Small tools for the agents you work with. Find something useful, then get back to what
+              you were doing. After all, you’re not even supposed to be here today.
+            </p>
+            <a class="button" href="#shelf">Browse the shelf <span aria-hidden="true">↓</span></a>
+            <div class="window-bottom">
+              <span>NO SUBSCRIPTION. NO LOYALTY CARD.</span><span aria-hidden="true">✳</span>
+            </div>
+          </div>
+          <div class="shop-window">
+            <div class="open-sign" aria-hidden="true">OPEN<span>COME ON IN</span></div>
+            <a class="paper-notice" href="${repository}" aria-label="I assure you we are open source. Take a look around on GitHub.">
+              I ASSURE YOU<br>WE ARE<br><strong>OPEN<br>SOURCE.</strong><span>Take a look around. ↗</span>
+            </a>
+            <div class="window-sticker" aria-hidden="true">SMALL TOOLS.<br>GOOD WORK.</div>
+            <div class="coffee" aria-hidden="true">
+              <div class="coffee-lid"></div><div class="coffee-cup">
+                <span>Q<span>☕</span>S</span>
+              </div>
+            </div>
+            <div class="window-sill" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="store-bottom">
+          <span>Currently stocking ${stocking}.</span><a href="${repository}">Help yourself. It’s all open source. <span aria-hidden="true">↗</span></a>
+        </div>
+      </header>
+      <section class="shelf frame" id="shelf" aria-labelledby="shelf-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">01 / The essentials</p><h2 id="shelf-title">On the shelf.</h2>
+          </div><p>A small selection.<br>Everything here earns its place.</p>
+        </div>
+        <div class="products">
+${cards}        </div>
+        <p class="shelf-note">
+          <strong>Check the label.</strong> Everything here works with any agent that reads skills, unless
+          it's marked Claude Code exclusive.
+        </p>
+      </section>
+      <section class="checkout" aria-labelledby="checkout-title">
+        <div class="frame checkout-grid">
+          <div class="checkout-intro">
+            <p class="eyebrow">02 / At the counter</p><h2 id="checkout-title">
+              Take something<br>useful with you.
+            </h2><p>
+              Already have Claude Code? Pick your plugin and copy the commands into your terminal.
+            </p><div class="counter-doodle" aria-hidden="true">
+              THANK YOU<br><span>come again</span><div>▥ ▥ ▥ ▥ ▥ ▥</div>
+            </div>
+          </div>
+          <div class="receipts">
+${receipts}          </div>
+        </div>
+      </section>
+      <section class="service frame" aria-labelledby="service-title">
+        <div>
+          <p class="eyebrow">03 / Counter service</p><h2 id="service-title">
+            Something on your mind?
+          </h2><p>Found a rough edge? Have a useful addition? Pull up to the counter.</p>
+        </div><div class="service-links">
+          <a href="${repository}/issues">Get help or report a problem <span>↗</span></a><a href="${repository}/blob/main/CONTRIBUTING.md">Contribute to Quickstop <span>↗</span></a><a href="${repository}">Browse the source <span>↗</span></a>
+        </div>
+      </section>
+    </main>
+    <footer class="footer frame">
+      <div>
+        <a class="footer-logo" href="#main" aria-label="Quickstop, back to top"><span aria-hidden="true">QUICK</span><span class="stop-mark" aria-hidden="true"><span>STOP</span></span></a><p>
+          Built by <a href="https://acoz.dev/whoami/">Anthony Costanzo</a> at Acoz Labs.<br>A little nod to Kevin
+          Smith’s <cite>Clerks</cite>. An independent project <a href="https://acoz.dev">by Acoz Labs</a>.
+        </p>
+      </div><a href="https://acoz.dev/open-source/">Back to open source ↗</a>
+    </footer>
+    <script type="module">
+      function openReceipt(hash) {
+        const target = document.getElementById(hash.slice(1));
+        if (target instanceof HTMLDetailsElement) target.open = true;
+      }
+      openReceipt(location.hash);
+      window.addEventListener('hashchange', () => openReceipt(location.hash));
+      document.querySelectorAll('a[href^="#"]').forEach((link) => {
+        link.addEventListener('click', () => openReceipt(link.hash));
+      });
+      document.querySelectorAll('[data-copy]').forEach((button) => {
+        button.hidden = false;
+        button.addEventListener('click', async () => {
+          const code = document.getElementById(button.dataset.copy);
+          const status = button.nextElementSibling;
+          try {
+            await navigator.clipboard.writeText(code.textContent);
+            status.textContent =
+              'Copied. Paste into ' +
+              (button.dataset.copy === 'style-command' ? 'Claude Code.' : 'your terminal.');
+          } catch {
+            const selection = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(code);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            status.textContent =
+              'Automatic copy is unavailable. Select the command text and copy it manually.';
+          }
+        });
+      });
+    </script>
+  </body>
+</html>

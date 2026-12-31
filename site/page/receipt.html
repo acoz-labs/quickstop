@@ -1,0 +1,27 @@
+            <details class="receipt" id="install-${name}"${open}>
+              <summary>
+                <span>
+                  <small>YOUR INSTALLATION RECEIPT</small>
+                  <strong>${title}</strong>
+                </span>
+                <span class="receipt-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="receipt-body">
+                <div class="receipt-line">
+                  ${exclusive}
+                  <span>v${version}</span>
+                </div>
+                <p class="receipt-step">01 / Run in your terminal</p>
+                <pre tabindex="0" id="command-${name}">${command}</pre>
+                <button hidden type="button" data-copy="command-${name}">Copy install commands</button>
+                <p class="copy-feedback" role="status" aria-live="polite"></p>
+                <p class="receipt-step">02 / Restart Claude Code</p>
+                ${output_style}
+                <a class="setup-link" href="${guide}">Read the setup guide ↗</a>
+                <div class="receipt-total">
+                  <span>TOTAL</span>
+                  <strong>OPEN SOURCE</strong>
+                </div>
+                <p class="receipt-thanks">A LITTLE SOMETHING FOR YOUR NEXT SESSION.</p>
+              </div>
+            </details>

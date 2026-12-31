@@ -1,0 +1,31 @@
+<svg width="280" height="280" viewBox="0 0 280 280" xmlns="http://www.w3.org/2000/svg">
+    <!-- Editorial × terminal direction: warm coal ground + amber accent -->
+    <rect width="280" height="280" fill="#0e0d0a"/>
+
+    <!-- Outer circle -->
+    <circle cx="140" cy="140" r="120" fill="none" stroke="#f0b04a" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- Inner C shape (180-degree arc with opening on the right) -->
+    <path d="M 196.57 83.43 A 80 80 0 1 0 196.57 196.57" fill="none" stroke="#f0b04a" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- Rotated A shape (rotated 45 degrees clockwise) -->
+    <g transform="translate(140 140)">
+        <g transform="rotate(45)">
+            <g transform="scale(1.22)">
+                <g transform="translate(-140 -140)">
+                    <!-- Left stroke of A -->
+                    <line x1="102.5" y1="165" x2="127.5" y2="115" stroke="#f0b04a" stroke-width="5" stroke-linecap="round"/>
+
+                    <!-- Middle stroke of A -->
+                    <line x1="127.5" y1="115" x2="152.5" y2="165" stroke="#f0b04a" stroke-width="5" stroke-linecap="round"/>
+
+                    <!-- Right stroke -->
+                    <line x1="152.5" y1="165" x2="177.5" y2="115" stroke="#f0b04a" stroke-width="5" stroke-linecap="round"/>
+
+                    <!-- Crossbar -->
+                    <line x1="111" y1="148" x2="144" y2="148" stroke="#f0b04a" stroke-width="5" stroke-linecap="round"/>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

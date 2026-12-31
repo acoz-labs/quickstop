@@ -1,0 +1,38 @@
+#!/usr/bin/env -S python3 -I -B
+"""Build, publish and check the Quickstop page (site/). See docs/product-page.md.
+
+It starts on whichever python3 comes first, isolated from PYTHONPATH and user packages, and
+replaces itself with the pinned one the same way, so no second process holds the credential.
+"""
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import platform
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+CREDENTIAL = ('CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
+
+sys.dont_write_bytecode = True
+# No child process gets the credential, or a setting that points Git or Python elsewhere.
+credential = {name: os.environ[name] for name in CREDENTIAL if name in os.environ}
+for name in list(os.environ):
+    if name.startswith(('CLOUDFLARE_', 'GIT_', 'PYTHON')):
+        del os.environ[name]
+os.environ['GIT_TERMINAL_PROMPT'] = '0'
+
+expected = (ROOT / '.python-version').read_text().strip()
+if platform.python_version() != expected or not sys.flags.isolated:
+    loader = importlib.machinery.SourceFileLoader('marketplace', str(ROOT / 'bin/check-marketplace'))
+    marketplace = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(marketplace)
+    executable = marketplace.find_python(expected)
+    if executable is None:
+        sys.exit(f'Python {expected} (pinned in .python-version) not found on PATH or through mise; install it, for example with: mise install python@{expected}')
+    os.execve(executable, [executable, '-I', '-B', __file__, *sys.argv[1:]], {**os.environ, **credential})
+
+sys.path.insert(0, str(ROOT / 'site'))
+from product_page import program  # noqa: E402
+
+sys.exit(program.main(ROOT, sys.argv[1:], credential))
