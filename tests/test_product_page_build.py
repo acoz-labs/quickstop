@@ -227,7 +227,7 @@ class FrontmatterTests(unittest.TestCase):
         self.assertFalse(self.read('D', 'disable-model-invocation: false\n')[2])
 
     def test_text_it_refuses(self):
-        for written in ('a: b', 'a:', 'a # b', '[a, b]', '{a: b}', '*alias', '&anchor a', '!tag a', '@a', '`a`', '- a', '? a', 'null', 'true', '~', '12', '1.5', '"a" b', '"a', "'a", '"\\x41"',
+        for written in ('a: b', 'a:', 'a # b', 'a:\tb', 'a\t# b', '[a, b]', '{a: b}', '*alias', '&anchor a', '!tag a', '@a', '`a`', '- a', '? a', 'null', 'true', '~', '12', '1.5', '"a" b', '"a', "'a", '"\\x41"',
                         'a\n  b', '"a\n  b"', '|\n  a\n    b\n c', '|', '>2\n  a', '%a'):
             with self.subTest(written=written), self.assertRaisesRegex(Problem, r'x\.md'):
                 self.read(written)

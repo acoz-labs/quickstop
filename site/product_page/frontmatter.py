@@ -60,7 +60,7 @@ def read(text, path):
             continue
         elif NOT_PLAIN.match(value) or NOT_TEXT.fullmatch(value):
             refuse(key, 'it is not plain text')
-        elif ': ' in value or value.endswith(':') or ' #' in value:
+        elif re.search(r':(\s|$)|\s#', value):
             refuse(key, '": " and " #" need quotes')
         else:
             found[key] = value

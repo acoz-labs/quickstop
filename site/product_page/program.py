@@ -142,6 +142,9 @@ class Program:
             cloudflare.check_domain(options.domain)
         if command == 'publish' and options.attach_domain:
             cloudflare.check_domain(options.attach_domain)
+        # As from an unset shell variable, which would otherwise quietly drop the option.
+        if any(not arg or arg.endswith('=') for arg in argv[1:]):
+            raise Usage('an option has an empty value')
         for tag in [getattr(options, 'release', ''), *getattr(options, 'not_advertised', [])]:
             if tag and not releases.parse_tag(tag):
                 raise Usage(f'{tag!r} is not a release tag, PLUGIN-vX.Y.Z')
@@ -351,7 +354,8 @@ class Program:
             return
         # A first publish cut off while the certificate was pending: this commit is deployed
         # already, and there is only the address to wait for.
-        pending = bool(ours and before == head and not live.Live(self.production, self.lookup).answers())
+        silent = not ours or not live.Live(self.production, self.lookup).answers()
+        pending = bool(ours and before == head and silent)
         back = go_back(not ours or pending, receipt, before)
         if pending:
             receipt.version = receipt.previous_version
@@ -364,7 +368,7 @@ class Program:
             # Asked too soon, public DNS can remember for long that the name doesn't exist.
             self.sleep(60)
         try:
-            self.confirm(site, receipt, options, first=True)
+            self.confirm(site, receipt, options, first=silent)
         except Problem as exc:
             raise Problem(f"deployed, but not confirmed, so no release is finished: {exc}\n"
                           f'Run the same publish again to check once more and get a receipt, or {back}') from exc
