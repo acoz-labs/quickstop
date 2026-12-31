@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import ADDRESS, DOMAIN, REPOSITORY, Problem, Stopped, build, cloudflare, live, releases, web
@@ -80,7 +81,15 @@ class Receipt:
     def save(self):
         if self.path:
             kept = {key: value for key, value in asdict(self).items() if key != 'path' and value not in ('', [], {})}
-            self.path.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+            # Written beside it first, so a stop halfway leaves the last whole receipt.
+            number, name = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name)
+            try:
+                with open(number, 'w', encoding='utf-8') as file:
+                    file.write(json.dumps(kept, indent=2, ensure_ascii=False) + '\n')
+                os.replace(name, self.path)
+            except BaseException:
+                Path(name).unlink(missing_ok=True)
+                raise
 
 
 def utc():

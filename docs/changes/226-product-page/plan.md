@@ -147,7 +147,7 @@ and not finished, and the receipt names the `--release` one.
 2. **It stays so.** Ten good rounds in a row, spanning 90 seconds, each asking for the page 20 more times on new connections. Cloudflare
    can serve the version before for about a minute after a deploy. The wait ends after 5 minutes.
 3. **It is up to date:** the match with GitHub, above, and the release named with `--release`, if any.
-4. **The rest:** status codes, content types, the redirect from `http`, and `noindex` on the preview only.
+4. **The rest:** status codes, content types, the redirect from `http`, and `noindex` on the preview, with no such header at all in production.
 
 `preview`, and a rollback of the preview Worker, don't read GitHub, so a branch can be previewed.
 
@@ -168,7 +168,7 @@ Every request names this tool in its `User-Agent`, because Cloudflare refuses Py
 - **Nothing outlives it.** The program replaces its own process when it switches to the pinned Python, so no wrapper is left. Its only child
   processes are short `git` and interpreter lookups, which don't get the credential.
 - **The credential** is read from `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` only, and goes to `api.cloudflare.com` only. Errors carry
-  Cloudflare's code and message, never a header, the token, the account ID or a traceback. Python runs isolated from its
+  Cloudflare's code and message, never a header, the token, the account ID or a traceback. Python runs isolated, and reads text as UTF-8, from its
   first line, both before and after the switch to the pinned one, so `PYTHONPATH` can't add code to the process that holds the token.
 
 ### The release procedure, before and after
