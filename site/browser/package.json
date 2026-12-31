@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Browser checks for the Quickstop page. bin/ci doesn't run them; docs/product-page.md says when to.",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}
