@@ -159,7 +159,9 @@ class FakeCloudflare:
 
     def api_call(self, method, call, headers, raw):
         def reply(status, result=None, *codes):
-            errors = [{'code': code, 'message': f'refused for account {ACCOUNT}'} for code in codes]
+            # Repeats what it was sent, as an API's message may.
+            said = f"refused for account {ACCOUNT}, {headers.get('Authorization')}: {raw[:300]}"
+            errors = [{'code': code, 'message': said} for code in codes]
             return status, {'Content-Type': 'application/json'}, json.dumps({'success': not codes, 'errors': errors, 'result': result}).encode()
 
         if method != 'GET':

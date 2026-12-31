@@ -12,7 +12,7 @@ import time
 import unittest
 import unittest.mock
 
-from product_page_fixture import (ACCOUNT, ANALYTICS, DOMAIN, PREVIEW, PRODUCTION, REPO, TOKEN, ZONE, ZONE_ID, Case, Cut, FakeCloudflare,
+from product_page_fixture import (ACCOUNT, ANALYTICS, DOMAIN, PREVIEW, PRODUCTION, REPO, SECRETS, TOKEN, ZONE, ZONE_ID, Case, Cut, FakeCloudflare,
                                   build, live, program, server, tagged_as_live)
 from product_page import Problem, Stopped, releases, web
 from product_page.cloudflare import Cloudflare, Refused
@@ -87,6 +87,7 @@ class PublishTests(World):
             'behind main': (lambda: setattr(self.program, 'main_tip', lambda: 'b' * 40), self.publishing(*first), "main's tip"),
             'domain held by another': (lambda: self.cloud.domains.append({'id': 'ff66', 'hostname': DOMAIN, 'service': 'acoz-dev', 'zone_name': ZONE, 'zone_id': ZONE_ID}),
                                        self.publishing(*first), 'another Worker'),
+            'no zone': (lambda: self.cloud.domains.clear(), self.publishing(*first), 'cannot find the acoz.dev zone'),
         }
         for name, (change, args, words) in cases.items():
             with self.subTest(name):
@@ -297,11 +298,18 @@ class LiveCheckTests(World):
             self.instead('/', added(ANALYTICS + ANALYTICS), times=(time_,))
             with self.assertRaisesRegex(live.Wrong, words):
                 live.Live(self.program.production, self.program.lookup).check(site.files)
+        # Nor in another file that has the place for it.
+        self.instead('/quickstop.css', lambda data: b'x' + ANALYTICS + b'</body>')
+        with self.assertRaisesRegex(live.Wrong, "/quickstop.css isn't this build's"):
+            live.Live(self.program.production, self.program.lookup).check({**site.files, '/quickstop.css': b'x</body>'})
         # The preview's address is outside the zone, so nothing is allowed there.
         self.cloud.on_serve = None
         self.ok('preview', '--worker', PREVIEW)
         self.instead('/', added(ANALYTICS), worker=PREVIEW)
         with self.assertRaisesRegex(live.Wrong, "/ isn't this build's"):
+            live.Live(live.Target(self.preview_url, preview=True), None).check(site.files)
+        self.instead('/robots.txt', lambda data: b'# Rules\n' + data, worker=PREVIEW)
+        with self.assertRaisesRegex(live.Wrong, "/robots.txt isn't this build's"):
             live.Live(live.Target(self.preview_url, preview=True), None).check(site.files)
 
     def test_the_scripts_form(self):
@@ -349,6 +357,14 @@ class LiveCheckTests(World):
             web.request('GET', f'http://127.0.0.1:{listener.getsockname()[1]}/')
 
 
+    def test_an_answer_too_large_or_too_slow_is_no_answer(self):
+        address = server(self, lambda *request: (200, {}, b'page'))
+        clock = unittest.mock.Mock(monotonic=unittest.mock.Mock(side_effect=[0, 31]))
+        for name, value in (('MAX_ANSWER', 3), ('time', clock)):
+            with self.subTest(name), unittest.mock.patch.object(web, name, value), self.assertRaisesRegex(web.NoAnswer, 'too large or too slow'):
+                web.request('GET', address + '/')
+
+
 class RoundTests(World):
     """With the real number of rounds and samples."""
 
@@ -370,6 +386,13 @@ class RoundTests(World):
         self.assertEqual(self.waits, 6 + self.rounds - 1)
         until[0] = 1 << 30
         self.fails('verify', words='got another page')
+
+    def test_a_bad_round_starts_the_count_again(self):
+        self.first_publish()
+        self.cloud.on_serve = lambda *request: (200, {}, b'the version before') if self.waits == 5 else None
+        self.waits = 0
+        self.ok('verify')
+        self.assertEqual(self.waits, 5 + self.rounds)
 
     def test_time_counts_not_rounds(self):
         self.first_publish()
@@ -408,6 +431,21 @@ class NewAddressTests(World):
         self.fails(*self.publishing(), words="isn't this build after 100 s")
         ready[0], self.cloud.on_serve = False, serve
         self.fails(*self.publishing(), words=('take it down', 'detach-domain', 'after 400 s'))
+
+    def test_a_new_commit_is_published_while_the_address_is_silent(self):
+        first = self.first_publish()
+        self.reword()
+
+        def cut(*request):
+            raise Cut
+        self.cloud.on_serve = cut
+
+        def back():
+            self.cloud.on_serve = None
+        self.on_wait = back
+        receipt = self.ok(*self.publishing())
+        self.assertEqual((receipt['deployed'], receipt['previous_version']), ('yes', first['version']))
+        self.assertIn(b'Reworded.', self.cloud.file(PRODUCTION, '/')[0])
 
     def test_a_working_address_that_goes_silent_gets_the_usual_wait(self):
         self.first_publish()
@@ -596,9 +634,9 @@ class RollbackTests(World):
         self.repo.git('checkout', '-q', commit)
         back = ('rollback', '--worker', PREVIEW, '--version', first['version'])
         self.ok(*back)
-        self.cloud.on_serve = lambda *request: (500, {}, b'')
         host = self.preview_url.split('://')[1]
-        receipt, raised = self.fails(*back, words='HTTP 500')
+        self.cloud.on_serve = lambda *request: (200, {'Content-Type': f'text/html; from={host}'}, b'')
+        receipt, raised = self.fails(*back, words='from=PREVIEW')
         self.assertNotIn(host, json.dumps(receipt) + str(raised))
         self.assertEqual((self.github_reads, len(self.cloud.domains), PRODUCTION in self.cloud.workers), (0, 1, False))
 
@@ -611,6 +649,11 @@ class RollbackTests(World):
             self.fails('detach-domain', '--worker', worker, '--domain', domain, words='refusing')
         self.assertEqual(len(self.cloud.changes), before)
         right = ('detach-domain', '--worker', PRODUCTION, '--domain', DOMAIN)
+        ours = next(one for one in self.cloud.domains if one['hostname'] == DOMAIN)
+        ours['service'] = 'acoz-dev'
+        self.fails(*right, words='another Worker')
+        self.assertEqual(len(self.cloud.changes), before)
+        ours['service'] = PRODUCTION
         self.ok(*right)
         self.assertEqual([one['hostname'] for one in self.cloud.domains], ['acoz.dev'])
         self.ok(*right)
@@ -651,6 +694,25 @@ class TargetTests(unittest.TestCase):
         split = {'deployments': [{'versions': [{'version_id': 'a', 'percentage': 50}, {'version_id': 'b', 'percentage': 50}]}]}
         with unittest.mock.patch.object(Cloudflare, 'call', lambda *args: split), self.assertRaisesRegex(Problem, 'split'):
             self.client(PRODUCTION).active()
+
+    def test_an_upload_cloudflare_does_not_finish(self):
+        files, call = build.build(REPO).files, Cloudflare.call
+        client = self.client(PREVIEW)
+        client.ensure_worker()
+        for path, answer, words in (
+                ('assets-upload-session', {}, 'gave no upload token'), ('assets-upload-session', {'jwt': 'upload-token', 'buckets': [['f' * 32]]}, "isn't in this build"),
+                ('assets/upload?base64=true', {}, "didn't confirm"), ('versions', {'id': '../x'}, 'unexpected answer')):
+            def changed(client, what, method, asked, *args, **kwargs):
+                return answer if asked.endswith(path) else call(client, what, method, asked, *args, **kwargs)
+            with self.subTest(words), unittest.mock.patch.object(Cloudflare, 'call', changed), self.assertRaisesRegex(Problem, words):
+                client.upload(files, 'a' * 40)
+        self.assertEqual(self.cloud.versions, {})
+
+    def test_only_an_answer_that_says_success_counts(self):
+        for body in (b'{"success": false, "result": {}}', b'{"result": {}}', b'[]', b'no'):
+            client = Cloudflare(ACCOUNT, TOKEN, PRODUCTION, server(self, lambda *request: (200, {}, body)))
+            with self.subTest(body), self.assertRaisesRegex(Refused, 'HTTP 200'):
+                client.active()
 
     def test_the_preview_address(self):
         self.assertEqual(self.client(PREVIEW).preview_address(), f'https://{PREVIEW}.example.workers.dev')
@@ -708,8 +770,11 @@ class TargetTests(unittest.TestCase):
                              (start + 'domains', {'Authorization': 'Bearer another'}), (start + 'domains', {**good, 'Host': 'example.com'}), (start + 'domains#x', good), (start + 'domains\r\nX: y', good)):
             with self.subTest(url=url, headers=headers), self.assertRaisesRegex(Problem, 'refused before sending'):
                 client.transmit('GET', url, headers)
-        with self.assertRaisesRegex(Problem, 'refused before sending'):
+        with self.assertRaisesRegex(Problem, "the account ID isn't valid"):
             Cloudflare('../x', TOKEN, PRODUCTION, other).active()
+        client.uploads.add('upload-token')
+        with self.assertRaisesRegex(Problem, 'unexpected options'):
+            client.transmit('POST', start + 'assets/upload?base64=false', {'Authorization': 'Bearer upload-token'})
         self.assertEqual(reached, [])
         with self.assertRaisesRegex(Refused, 'HTTP 307'):
             client.active()
@@ -722,13 +787,22 @@ class TargetTests(unittest.TestCase):
         with self.assertRaises(Refused) as refused:
             self.client(PRODUCTION).ensure_worker()
         self.assertIn('HTTP 403, error codes [10000]', str(refused.exception))
+        self.cloud.refuse = ''
+        client, files = self.client(PRODUCTION), build.build(REPO).files
+        client.ensure_worker()
+        uploads = []
+        for call in ('assets/upload', f'workers/{PRODUCTION}/versions'):  # Sent with one upload token, then holding the other.
+            self.cloud.refuse = f'POST {call}'
+            with self.assertRaisesRegex(Refused, 'hidden') as upload:
+                client.upload(files, 'a' * 40)
+            uploads.append(upload)
         self.cloud.gone = True
         with self.assertRaises(web.NoAnswer) as down:
             self.client(PRODUCTION).active()
         with self.assertRaises(Problem) as before:
             self.client(PRODUCTION).call('test', 'POST', 'other')
-        for raised in (refused, down, before):
-            for secret in (ACCOUNT, TOKEN):
+        for raised in (refused, *uploads, down, before):
+            for secret in SECRETS:
                 self.assertNotIn(secret, str(raised.exception))
 
 
@@ -805,6 +879,13 @@ def slow(*args, **kwargs):
     time.sleep(60)
 web.request = slow
 program.Program.clean_head = lambda self: 'a' * 40
+save = program.Receipt.save
+def interrupted(receipt):
+    if receipt.finished_at:  # More signals, while the first one's receipt is being written.
+        for one in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            os.kill(os.getpid(), one)
+    save(receipt)
+program.Receipt.save = interrupted
 sys.exit(program.main({str(REPO)!r}, sys.argv[1:], {{'CLOUDFLARE_API_TOKEN': {TOKEN!r}, 'CLOUDFLARE_ACCOUNT_ID': {ACCOUNT!r}}}))
 ''')
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -822,6 +903,19 @@ sys.exit(program.main({str(REPO)!r}, sys.argv[1:], {{'CLOUDFLARE_API_TOKEN': {TO
                 self.assertEqual((started.returncode, 'stopped by a signal' in err, 'Traceback' in err), (1, True, False))
                 saved = json.loads(receipt.read_text())
                 self.assertEqual((saved['state'], saved['deployed']), ('failed', 'no'))
+
+    def test_exit_status(self):
+        for error, status in (('Unfinished', 3), ('Problem', 1), ('Usage', 2)):
+            code = f'''
+import sys
+sys.path.insert(0, {str(REPO / 'site')!r})
+from product_page import program
+def broken(self, *args): raise program.{error}('why')
+program.Program.verify = broken
+sys.exit(program.main({str(REPO)!r}, ['verify'], {{}}))
+'''
+            result = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True)
+            self.assertEqual((result.returncode, 'product-page: why' in result.stderr), (status, True), error)
 
     def test_an_unexpected_error_shows_no_traceback(self):
         code = f'''
