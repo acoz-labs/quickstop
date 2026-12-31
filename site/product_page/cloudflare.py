@@ -221,22 +221,18 @@ class Cloudflare:
         try:
             self.call('deploy the version', 'POST', f'scripts/{self.worker}/deployments',
                       {'strategy': 'percentage', 'versions': [{'version_id': version, 'percentage': 100}], 'annotations': {'workers/message': message}})
-        except Refused as exc:
-            if exc.status // 100 == 4:
-                note('no')
-            else:
-                self.settle(version, note)
-            raise
-        except (Problem, Stopped):
-            self.settle(version, note)
+        except (Problem, Stopped) as exc:
+            self.settle(version, note, isinstance(exc, Refused) and exc.status // 100 == 4)
             raise
         note('yes')
 
-    def settle(self, version, note):
-        """After a lost answer. The old version still being active proves nothing: the request may land yet."""
+    def settle(self, version, note, refused=False):
+        """After a failed deploy. Unless Cloudflare refused it, the old version still being active proves nothing: the request may land yet."""
         try:
             if self.active() == version:
                 note('yes')
+            elif refused:
+                note('no')
         except Problem:
             pass
 

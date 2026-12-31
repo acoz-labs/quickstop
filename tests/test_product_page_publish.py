@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -218,9 +219,11 @@ class LiveCheckTests(World):
         def typed(worker, path, headers):
             return (200, {'Content-Type': 'text/plain'}, self.cloud.file(worker, path)[0]) if path == '/favicon.svg' else None
 
-        def hidden(worker, path, headers):
-            data, kind = self.cloud.file(worker, path)
-            return 200 if path != '/no-such-page' else 404, {'Content-Type': kind, 'X-Robots-Tag': 'noindex'}, data
+        def hidden(value):
+            def serve(worker, path, headers):
+                data, kind = self.cloud.file(worker, path)
+                return 200 if path != '/no-such-page' else 404, {'Content-Type': kind, 'X-Robots-Tag': value}, data
+            return serve
 
         for name, change, words in (
                 ('a font', lambda: self.instead(font, one_byte), f"{font} isn't this build's"),
@@ -230,7 +233,8 @@ class LiveCheckTests(World):
                 ('a missing page that says 200', lambda: self.instead('/no-such-page', bytes, 200), '/no-such-page: HTTP 200, not 404'),
                 ('a missing file', lambda: self.instead('/favicon.svg', bytes, 404), '/favicon.svg: HTTP 404'),
                 ('another content type', lambda: setattr(self.cloud, 'on_serve', typed), 'the content type is'),
-                ('noindex on the real page', lambda: setattr(self.cloud, 'on_serve', hidden), 'X-Robots-Tag'),
+                *((f'{value} on the real page', lambda value=value: setattr(self.cloud, 'on_serve', hidden(value)), 'X-Robots-Tag')
+                  for value in ('noindex', 'NOINDEX', 'noindex, nofollow', 'none', 'googlebot: noindex')),
                 ('http that serves the page', lambda: setattr(self, 'on_http', (200, {}, b'')), "http doesn't redirect"),
                 ('http that goes elsewhere', lambda: setattr(self, 'on_http', (301, {'Location': 'https://example.com/'}, b'')), "http doesn't redirect")):
             with self.subTest(name):
@@ -458,6 +462,33 @@ class StopTests(World):
         receipt, _ = self.fails(*self.publishing(), words=('may be deployed', way))
         self.assertEqual(receipt['deployed'], 'unknown')
 
+    def test_a_refusal_after_the_version_took_over(self):
+        self.first_publish()
+        self.reword()
+        call = Cloudflare.call
+
+        def refused(client, what, method, path, *args, **kwargs):
+            result = call(client, what, method, path, *args, **kwargs)
+            if (method, path) == ('POST', f'scripts/{PRODUCTION}/deployments'):
+                raise Refused(what, 409, [1], 'conflict')
+            return result
+        with unittest.mock.patch.object(Cloudflare, 'call', refused):
+            receipt, _ = self.fails(*self.publishing(), words='is deployed')
+        self.assertEqual((receipt['deployed'], self.cloud.actives[PRODUCTION]), ('yes', receipt['version']))
+
+    def test_a_stop_while_the_receipt_is_written_keeps_the_last_one(self):
+        replace = program.os.replace
+
+        def stopping(source, target):
+            if '"state": "done"' in Path(source).read_text():
+                raise Stopped('stopped by a signal')
+            replace(source, target)
+        with unittest.mock.patch.object(program.os, 'replace', stopping):
+            receipt, raised = self.do(*self.publishing('--attach-domain', DOMAIN))
+        self.assertIsInstance(raised, Stopped)
+        self.assertEqual((receipt['deployed'], receipt['version']), ('yes', self.cloud.actives[PRODUCTION]))
+        self.assertEqual([path.name for path in self.folder.glob('receipt-*')], ['receipt-1.json'])
+
     def test_a_stop_at_each_stage(self):
         """Whatever request it lands on, the receipt says truly whether the new version took over."""
         first = self.first_publish()
@@ -573,6 +604,12 @@ class TargetTests(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "aren't the planned ones"):
             self.client(PRODUCTION).ensure_worker()
 
+    def test_the_preview_address(self):
+        self.assertEqual(self.client(PREVIEW).preview_address(), f'https://{PREVIEW}.example.workers.dev')
+        for name in (None, '', 'example.com/x', 'a.b', 'A'):
+            with unittest.mock.patch.object(Cloudflare, 'call', lambda *args: {'subdomain': name}), self.assertRaisesRegex(Problem, 'unexpected answer'):
+                self.client(PREVIEW).preview_address()
+
     def test_no_change_leaves_for_another_target(self):
         def create(name, enabled=False, previews=False, **more):
             return {'name': name, 'subdomain': {'enabled': enabled, 'previews_enabled': previews}, **more}
@@ -647,6 +684,20 @@ class TargetTests(unittest.TestCase):
                 self.assertNotIn(secret, str(raised.exception))
 
 
+class MainTipTests(Case):
+    def test_reads_main_and_refuses_anything_else(self):
+        reader = program.Program(self.repo.root, {})
+        self.repo.git('tag', 'main')
+        with unittest.mock.patch.object(program, 'REPOSITORY', str(self.folder / 'origin')):
+            with self.assertRaisesRegex(Problem, 'ls-remote failed'):
+                reader.main_tip()
+            subprocess.run(['git', 'clone', '-q', '--bare', str(self.repo.root), str(self.folder / 'origin.git')], check=True)
+            self.assertEqual(reader.main_tip(), self.repo.head())
+            subprocess.run(['git', '-C', str(self.folder / 'origin.git'), 'update-ref', '-d', 'refs/heads/main'], check=True)
+            with self.assertRaisesRegex(Problem, "main's tip"):
+                reader.main_tip()
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -665,9 +716,9 @@ class LauncherTests(unittest.TestCase):
         log = self.folder / 'log'
         (first / 'python3').write_text(f'''#!/bin/sh
 echo "$* token=$CLOUDFLARE_API_TOKEN path=$PYTHONPATH" >> '{log}'
-[ "$3" = "-c" ] || [ "$1" = "-c" ] && {{ echo "0.0.0 /none"; exit 0; }}
-script="$3"; shift 3
-exec '{sys.executable}' -I -B -c 'import platform, runpy, sys; platform.python_version = lambda: "0.0.0"; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$script" "$@"
+[ "$1" = "-I" ] && [ "$3" = "-X" ] || {{ echo "0.0.0 /none"; exit 0; }}
+script="$5"; shift 5
+exec '{sys.executable}' -I -B -X utf8 -c 'import platform, runpy, sys; platform.python_version = lambda: "0.0.0"; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$script" "$@"
 ''')
         (first / 'python3').chmod(0o755)
         environment = {'HOME': str(self.folder), 'PATH': f'{first}:{Path(sys.executable).parent}:/usr/bin:/bin', 'PYTHONPATH': str(planted), 'CLOUDFLARE_API_TOKEN': TOKEN, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT}
@@ -676,10 +727,18 @@ exec '{sys.executable}' -I -B -c 'import platform, runpy, sys; platform.python_v
         self.assertTrue((self.folder / 'out/index.html').is_file())
         self.assertFalse((self.folder / 'loaded').exists())
         lines = log.read_text().splitlines()
-        self.assertTrue(lines[0].startswith('-I -B '), lines[0])
+        self.assertTrue(lines[0].startswith('-I -B -X utf8 '), lines[0])
         self.assertGreater(len(lines), 1)
         for line in lines[1:]:
             self.assertTrue(line.endswith('token= path='), line)
+
+    def test_the_locale_does_not_change_the_page(self):
+        site = build.build(REPO)
+        for number, locale in enumerate(('en_US.ISO8859-1', 'C')):
+            out = self.folder / str(number)
+            subprocess.run([str(REPO / 'bin/product-page'), 'build', '--output', str(out)], env={**os.environ, 'LC_ALL': locale}, check=True, capture_output=True)
+            for path, data in site.files.items():
+                self.assertEqual((out / path[1:]).read_bytes(), data, (locale, path))
 
     def test_a_signal_ends_the_one_process_and_the_receipt_says_so(self):
         """Stopped while Cloudflare keeps it waiting."""

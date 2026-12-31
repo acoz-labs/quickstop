@@ -1,8 +1,8 @@
-#!/usr/bin/env -S python3 -I -B
+#!/usr/bin/env -S python3 -I -B -X utf8
 """Build, publish and check the Quickstop page (site/). See docs/product-page.md.
 
-It starts on whichever python3 comes first, isolated from PYTHONPATH and user packages, and
-replaces itself with the pinned one the same way, so no second process holds the credential.
+It starts on whichever python3 comes first, isolated from PYTHONPATH and user packages and
+reading text as UTF-8 whatever the locale, and replaces itself with the pinned one the same way, so no second process holds the credential.
 """
 import importlib.machinery
 import importlib.util
@@ -23,14 +23,14 @@ for name in list(os.environ):
 os.environ['GIT_TERMINAL_PROMPT'] = '0'
 
 expected = (ROOT / '.python-version').read_text().strip()
-if platform.python_version() != expected or not sys.flags.isolated:
+if platform.python_version() != expected or not (sys.flags.isolated and sys.flags.utf8_mode):
     loader = importlib.machinery.SourceFileLoader('marketplace', str(ROOT / 'bin/check-marketplace'))
     marketplace = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(marketplace)
     executable = marketplace.find_python(expected)
     if executable is None:
         sys.exit(f'Python {expected} (pinned in .python-version) not found on PATH or through mise; install it, for example with: mise install python@{expected}')
-    os.execve(executable, [executable, '-I', '-B', __file__, *sys.argv[1:]], {**os.environ, **credential})
+    os.execve(executable, [executable, '-I', '-B', '-X', 'utf8', __file__, *sys.argv[1:]], {**os.environ, **credential})
 
 sys.path.insert(0, str(ROOT / 'site'))
 from product_page import program  # noqa: E402

@@ -95,7 +95,7 @@ class Live:
                 wrong.append(f'{path}: HTTP {answer.status}, not {status}')
                 return None
             noindex = answer.headers.get('X-Robots-Tag')
-            if (noindex == 'noindex') != target.preview:
+            if noindex != ('noindex' if target.preview else None):
                 wrong.append(f'{path}: X-Robots-Tag is {noindex!r}')
             return answer
 
