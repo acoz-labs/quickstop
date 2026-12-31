@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "plugins": {
+    "writing-for-humans": {
+      "title": "Writing for Humans",
+      "stock": 1,
+      "description": [
+        "An output style that makes Claude open with the point, then what you need to do, then what's at stake. Written for the person who wasn't in the session."
+      ],
+      "note": "For the person on the other side of the counter.",
+      "package": { "mark": "Aa", "caption": "A LITTLE MORE HUMAN" },
+      "exclusive": "Claude Code",
+      "output_style": {
+        "name": "writing-for-humans:writing-for-humans",
+        "note": "The style guides ordinary replies. The writing and audit skills are there when you need them."
+      },
+      "inside": {
+        "intro": "One output style you switch on, and two skills for when you want more.",
+        "notes": {
+          "writing-for-humans": {
+            "text": "Every reply, report and PR opens with the point, the ask and the stakes. It's 569 tokens, so it's cheap to leave on."
+          },
+          "writing-audit": { "text": "Only runs when you type it.", "typed_only": true }
+        },
+        "proof": "On a frozen test of 9 writing tasks, 5 runs each, a reader with no context got the point, the ask and the stakes from the opening 70 of 135 times. Claude Code's built-in Concise style: 38."
+      }
+    },
+    "claudit": {
+      "title": "Claudit",
+      "stock": 2,
+      "description": [
+        "Out of stock. Run ",
+        { "code": "/doctor" },
+        ", then ",
+        { "code": "/doctor prompt-audit" },
+        ", instead."
+      ],
+      "note": "A little housekeeping behind the counter.",
+      "package": { "mark": "✓", "caption": "A CLEANER SETUP" },
+      "exclusive": "Claude Code",
+      "further_reading": [
+        { "label": "Why I retired it", "href": "https://acoz.dev/blog/retiring-claudit/" },
+        { "label": "How it lost to a plain prompt", "href": "https://acoz.dev/blog/claudit-4/" },
+        { "label": "Who grades the grader?", "href": "https://acoz.dev/blog/grading-the-grader/" }
+      ]
+    },
+    "sotsog": {
+      "title": "sotsog",
+      "stock": 3,
+      "description": [
+        "Research an outside idea, compare it honestly with what your repo already does, and write a decision document someone who wasn't there can act on: adopt, adapt, not now or no."
+      ],
+      "note": "Results depend on the model and agent tool running it.",
+      "further_reading": [
+        { "label": "Why I built it", "href": "https://acoz.dev/blog/stand-on-the-shoulders-of-giants/" },
+        { "release": true }
+      ]
+    }
+  }
+}

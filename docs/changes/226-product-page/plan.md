@@ -120,7 +120,8 @@ ways, and fail naming each mismatch and the pointer PR as the likely missing ste
 - **From `releases.json`:** every version in it must be published.
 - **From GitHub's list:** no published release may be higher than the version `releases.json` has for its plugin. If the plugin isn't in
   `releases.json` at all, any published release of it fails. That is a new plugin between its first release and its pointer PR.
-- **A published tag the program can't read** as `<plugin>-v<version>` fails too, since it may hide a release.
+- **A published tag the program can't read** as `<plugin>-v<version>` fails too, since it may hide a release. The message names the
+  tag, and `docs/delivery.md` says that GitHub releases in this repository are for plugins only.
 
 **`--release TAG` ties a run to the release being finished.** It fails unless `releases.json` has exactly that version and the live page shows it.
 `publish` checks the first part before it uploads anything. The release procedure always uses it. It is left out when `publish` is run alone, for example after a change to copy.
