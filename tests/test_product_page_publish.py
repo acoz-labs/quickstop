@@ -220,13 +220,14 @@ class LiveCheckTests(World):
 
         def hidden(worker, path, headers):
             data, kind = self.cloud.file(worker, path)
-            return 200, {'Content-Type': kind, 'X-Robots-Tag': 'noindex'}, data
+            return 200 if path != '/no-such-page' else 404, {'Content-Type': kind, 'X-Robots-Tag': 'noindex'}, data
 
         for name, change, words in (
                 ('a font', lambda: self.instead(font, one_byte), f"{font} isn't this build's"),
                 ('the stylesheet', lambda: self.instead('/quickstop.css', one_byte), "/quickstop.css isn't this build's"),
                 ('the share card', lambda: self.instead('/quickstop/social.png', one_byte), "social.png isn't this build's"),
                 ("only Cloudflare's robots.txt", lambda: self.instead('/robots.txt', lambda data: b'# Rules\n'), "/robots.txt doesn't hold this build's"),
+                ('a missing page that says 200', lambda: self.instead('/no-such-page', bytes, 200), '/no-such-page: HTTP 200, not 404'),
                 ('a missing file', lambda: self.instead('/favicon.svg', bytes, 404), '/favicon.svg: HTTP 404'),
                 ('another content type', lambda: setattr(self.cloud, 'on_serve', typed), 'the content type is'),
                 ('noindex on the real page', lambda: setattr(self.cloud, 'on_serve', hidden), 'X-Robots-Tag'),
@@ -266,9 +267,10 @@ class LiveCheckTests(World):
         self.first_publish()
         self.cloud.tagged = lambda headers: False
         other = b'<script src="https://example.com/x.js"></script>'
-        for text in (ANALYTICS + ANALYTICS, other, other + ANALYTICS, ANALYTICS + other):
-            self.instead('/', added(text))
-            self.fails('verify', words="/ isn't this build's")
+        for path, status in (('/', 200), ('/no-such-page', 404)):
+            for text in (ANALYTICS + ANALYTICS, other, other + ANALYTICS, ANALYTICS + other):
+                self.instead(path, added(text), status)
+                self.fails('verify', words=f"{path} isn't this build's")
         for path in ('/quickstop.css', '/sitemap.xml', '/favicon.svg'):
             self.instead(path, lambda data: data + ANALYTICS)
             self.fails('verify', words=f"{path} isn't this build's")

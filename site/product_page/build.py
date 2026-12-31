@@ -282,7 +282,7 @@ def build(root):
         raise Problem(f"the page has these ids twice: {', '.join(twice)}. Give the ones in shelf art names of their own")
     if found.links - set(found.ids):
         raise Problem(f"the page links to missing ids: {', '.join(sorted(found.links - set(found.ids)))}")
-    files = {'/index.html': index.encode(), '/quickstop.css': (page / 'quickstop.css').read_bytes(),
+    files = {'/index.html': index.encode(), '/404.html': (page / '404.html').read_bytes(), '/quickstop.css': (page / 'quickstop.css').read_bytes(),
              '/robots.txt': f'User-agent: *\nAllow: /\n\nSitemap: {ADDRESS}/sitemap.xml\n'.encode(),
              '/sitemap.xml': ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                               f'<url><loc>{ADDRESS}/</loc></url></urlset>\n').encode()}
