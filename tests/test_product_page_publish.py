@@ -687,12 +687,15 @@ class TargetTests(unittest.TestCase):
 class MainTipTests(Case):
     def test_reads_main_and_refuses_anything_else(self):
         reader = program.Program(self.repo.root, {})
-        self.repo.git('tag', 'main')
+        tip = self.repo.head()
+        self.repo.git('tag', 'main', 'HEAD~1')
+        self.repo.git('checkout', '-q', '-b', 'other')
+        self.repo.commit()
         with unittest.mock.patch.object(program, 'REPOSITORY', str(self.folder / 'origin')):
             with self.assertRaisesRegex(Problem, 'ls-remote failed'):
                 reader.main_tip()
             subprocess.run(['git', 'clone', '-q', '--bare', str(self.repo.root), str(self.folder / 'origin.git')], check=True)
-            self.assertEqual(reader.main_tip(), self.repo.head())
+            self.assertEqual(reader.main_tip(), tip)
             subprocess.run(['git', '-C', str(self.folder / 'origin.git'), 'update-ref', '-d', 'refs/heads/main'], check=True)
             with self.assertRaisesRegex(Problem, "main's tip"):
                 reader.main_tip()
