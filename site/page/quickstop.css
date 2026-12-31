@@ -1203,6 +1203,17 @@ button:hover {
     padding-inline: 15px;
   }
 }
+.not-found {
+  padding-block: 80px;
+}
+.not-found h1 {
+  justify-content: start;
+  margin-bottom: 20px;
+  color: var(--red);
+}
+.not-found p {
+  margin-top: 10px;
+}
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

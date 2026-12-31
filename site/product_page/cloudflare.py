@@ -175,9 +175,7 @@ class Cloudflare:
                 done = answer['jwt']
         if not done:
             raise Problem("cannot upload the files: Cloudflare didn't confirm that it has them all")
-        config = {'html_handling': 'auto-trailing-slash'}
-        if '/404.html' in files:
-            config['not_found_handling'] = '404-page'
+        config = {'html_handling': 'auto-trailing-slash', 'not_found_handling': '404-page'}
         version = {'compatibility_date': '2026-12-01', 'assets': {'jwt': done, 'config': config},
                    'annotations': {'workers/tag': commit, 'workers/message': f'Quickstop page from commit {commit}'}}
         if self.worker == PREVIEW:
